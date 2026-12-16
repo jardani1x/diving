@@ -7,6 +7,8 @@ pub mod cmdline;
 pub mod coords;
 
 #[cfg(windows)]
+mod acl;
+#[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod clipboard;
@@ -39,6 +41,8 @@ mod uia;
 #[cfg(windows)]
 mod util;
 
+#[cfg(windows)]
+pub use acl::{acl_entry_count, restrict_to_current_user};
 #[cfg(windows)]
 pub use lease::{ACTOR_INFO, ACTOR_MUTEX, Lease};
 #[cfg(windows)]

@@ -49,6 +49,33 @@ impl Lease {
         })
     }
 
+    /// Who holds the desktop now ("<agent>, process <id>"), or `None`.
+    /// Checks the mutex itself, so a holder that crashed is not reported.
+    pub fn holder() -> Option<String> {
+        let name = wide(ACTOR_MUTEX);
+        // SAFETY: opens or creates a named mutex without taking it.
+        let mutex = Handle(unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.ok()?);
+        // SAFETY: a zero-timeout wait on a valid handle; a mutex taken here
+        // is released at once.
+        let free = unsafe {
+            let r = WaitForSingleObject(mutex.raw(), 0);
+            let taken = r == WAIT_OBJECT_0 || r == WAIT_ABANDONED;
+            if taken {
+                let _ = ReleaseMutex(mutex.raw());
+            }
+            taken
+        };
+        if free {
+            return None;
+        }
+        let text = SharedText::open(ACTOR_INFO).ok()?.read();
+        Some(if text.trim().is_empty() {
+            "another Diving process".to_string()
+        } else {
+            text
+        })
+    }
+
     pub fn acquire(&self, client: &str) -> ToolResult<()> {
         let (reply, answer) = mpsc::channel();
         let sent = self

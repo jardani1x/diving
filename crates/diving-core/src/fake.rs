@@ -1,6 +1,8 @@
 //! A scripted desktop implementing [`Platform`], for tests and for running
-//! the MCP server without Windows (`diving mcp --fake`). Time is virtual:
-//! `sleep` advances a clock instead of blocking.
+//! the MCP server without Windows (`diving mcp --fake`). In tests time is
+//! virtual (`sleep` advances a clock instead of blocking);
+//! [`FakePlatform::with_real_time`] makes it pass for real, as a person or
+//! an agent trying Diving out expects.
 
 use crate::error::{ErrorCode, ToolError, ToolResult};
 use crate::geometry::{Display, Point, Rect};
@@ -62,6 +64,7 @@ pub struct FakePlatform {
     desk: Mutex<FakeDesktop>,
     epoch: Instant,
     own_pid: u32,
+    real_time: bool,
 }
 
 /// Build an element. Children get their window and pid from [`FakeBuilder::window`].
@@ -425,7 +428,14 @@ impl FakePlatform {
             desk: Mutex::new(desk),
             epoch: Instant::now(),
             own_pid: 4242,
+            real_time: false,
         }
+    }
+
+    /// Sleep for real instead of advancing the virtual clock.
+    pub fn with_real_time(mut self) -> FakePlatform {
+        self.real_time = true;
+        self
     }
 
     pub fn demo(safety: Arc<SafetyState>) -> FakePlatform {
@@ -738,10 +748,17 @@ impl Platform for FakePlatform {
     }
 
     fn now(&self) -> Instant {
+        if self.real_time {
+            return Instant::now();
+        }
         self.epoch + self.desk().clock
     }
 
     fn sleep(&self, d: Duration) {
+        if self.real_time {
+            std::thread::sleep(d);
+            return;
+        }
         self.desk().clock += d;
     }
 }

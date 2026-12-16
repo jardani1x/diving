@@ -24,6 +24,12 @@ png = "0.18.1"
 jpeg-encoder = "0.7.1"
 base64 = "0.23.1"
 getrandom = "0.4.4"
+tokio = { version = "1.54.2", default-features = false }
+rmcp = { version = "3.15.0", default-features = false }
+axum = { version = "0.8", default-features = false }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [workspace.dependencies.windows]
 version = "0.101.0"
