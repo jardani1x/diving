@@ -1,0 +1,7 @@
+# Cross-checking the Windows code from Linux:
+#   rustup target add x86_64-pc-windows-gnu
+#   apt install gcc-mingw-w64-x86-64
+#   cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+# Release builds are made on Windows with the MSVC toolchain (see .github/workflows).
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"

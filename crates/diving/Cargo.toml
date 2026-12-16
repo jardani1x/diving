@@ -1,0 +1,16 @@
+[package]
+name = "diving"
+description = "Let any AI agent see and operate the Windows desktop, safely"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+diving-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+diving-windows.workspace = true

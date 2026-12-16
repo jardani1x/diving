@@ -1,0 +1,24 @@
+[package]
+name = "diving-windows"
+description = "Windows platform for Diving: UI Automation, capture, input, hooks, native safety UI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+diving-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+# Phase 0 probe: checks that the machine has an interactive desktop on which
+# UI Automation, GDI capture and SendInput work. Run on the CI runner.
+[[bin]]
+name = "diving-probe"
+path = "src/bin/probe.rs"
