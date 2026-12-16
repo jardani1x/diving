@@ -83,6 +83,16 @@ impl ActionKind {
     }
 }
 
+/// Diving's own programs. Their windows (the tray menu, the activity pill,
+/// the confirmation and resume dialogs) are never shown to agents or acted
+/// on, whichever Diving process owns them: with one process per agent, agent
+/// B must not answer agent A's dialog or press its Stop.
+pub const DIVING_PROGRAMS: [&str; 2] = ["diving.exe", "diving-app.exe"];
+
+/// Every window class Diving registers starts with this, so that its windows
+/// are recognised even in a renamed copy of the program.
+pub const WINDOW_CLASS_PREFIX: &str = "Diving.";
+
 /// The app an action lands in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppFacts {
@@ -200,6 +210,11 @@ pub enum Decision {
 /// Case-insensitive wildcard match of a program pattern ("Keeper*.exe",
 /// "notepad", "*.ps1") against a file name or path. A pattern without a
 /// dot also matches the name without its extension.
+/// The file name of an executable path ("C:\\x\\diving.exe" -> "diving.exe").
+fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
 pub fn app_matches(pattern: &str, name: &str) -> bool {
     let file = name
         .rsplit(['\\', '/'])
@@ -341,9 +356,19 @@ impl Policy {
             )
     }
 
+    /// Whether this is a window of Diving itself, in this or another Diving
+    /// process.
+    pub fn is_diving(&self, app: &AppFacts) -> bool {
+        (app.pid != 0 && app.pid == self.own_pid)
+            || DIVING_PROGRAMS
+                .iter()
+                .any(|p| file_name(&app.process).eq_ignore_ascii_case(p))
+            || app.window_class.starts_with(WINDOW_CLASS_PREFIX)
+    }
+
     /// May an agent look at this app (screenshot of its window, its elements)?
     pub fn check_observe(&self, app: &AppFacts) -> Result<(), String> {
-        if app.pid != 0 && app.pid == self.own_pid {
+        if self.is_diving(app) {
             return Err("Diving's own windows are not shown to agents".into());
         }
         if self.is_hidden_app(&app.process) {
@@ -365,7 +390,7 @@ impl Policy {
             );
         }
         if let Some(app) = &intent.app {
-            if app.pid != 0 && app.pid == self.own_pid {
+            if self.is_diving(app) {
                 return Decision::Deny("agents cannot act on Diving's own windows".into());
             }
             if self.is_hidden_app(&app.process) {
@@ -689,6 +714,49 @@ mod tests {
             })
             .is_ok()
         );
+    }
+
+    #[test]
+    fn every_diving_process_is_off_limits_in_every_profile() {
+        let other = |process: &str, class: &str| AppFacts {
+            process: process.into(),
+            pid: 9000, // another process, not this one (4242)
+            window_class: class.into(),
+            ..Default::default()
+        };
+        let diving = [
+            other("diving.exe", "#32770"),            // a confirmation dialog
+            other("DIVING-APP.EXE", "Shell_TrayWnd"), // case does not matter
+            other(r"C:\Program Files\Diving\diving.exe", ""),
+            other("renamed.exe", "Diving.Pill"), // a renamed copy
+        ];
+        for profile in [Profile::Autonomous, Profile::Assist, Profile::Strict] {
+            let p = policy(profile);
+            for app in &diving {
+                assert!(
+                    p.check_observe(app).is_err(),
+                    "{app:?} shown in {profile:?}"
+                );
+                let mut i = click("button", "Stop", "x");
+                i.app = Some(app.clone());
+                assert!(
+                    matches!(p.evaluate(&i), Decision::Deny(m) if m.contains("Diving's own")),
+                    "{app:?} usable in {profile:?}"
+                );
+            }
+        }
+        // The test fixture and look-alike names are ordinary apps.
+        let p = policy(Profile::Autonomous);
+        for app in [
+            other("diving-fixture.exe", "DivingFixture"),
+            other("skydiving.exe", "Diving"),
+            other("notdiving.exe", "Main.Diving.Window"),
+        ] {
+            assert!(p.check_observe(&app).is_ok(), "{app:?}");
+            let mut i = click("button", "OK", "x");
+            i.app = Some(app);
+            assert_eq!(p.evaluate(&i), Decision::Allow);
+        }
     }
 
     #[test]

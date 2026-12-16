@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::{Config, Profile};
-use crate::fake::{FakeDesktop, FakePlatform, PASSWORD_COLOR};
+use crate::fake::{FakeDesktop, FakePlatform, PASSWORD_COLOR, el, with_children};
+use crate::image::Rgb;
 use crate::platform::{
     ConfirmAnswer, DesktopState, ElementAction, InputEvent, OcrLine, WindowAction,
 };
@@ -158,6 +159,57 @@ fn private_apps_never_leak() {
     assert!(!all.contains("Passwords.kdbx"), "{all}");
     t.err("read", json!({"window": "KeePass", "ocr": true}));
     t.err("screenshot", json!({"window": "KeePass"}));
+}
+
+#[test]
+fn another_diving_process_dialog_is_hidden_and_untouchable() {
+    // Agent B's Diving process shows a confirmation dialog for agent A's
+    // Diving process, in front of everything.
+    let mut desk = FakeDesktop::demo();
+    let r = Rect::new(700, 300, 420, 180);
+    desk.add_window(
+        WindowInfo {
+            title: "Allow Agent A to click \"Send\"?".into(),
+            class_name: "#32770".into(),
+            process: "diving.exe".into(),
+            pid: 9001,
+            rect: r,
+            ..Default::default()
+        },
+        with_children(
+            el(Role::Window, "Allow Agent A to click \"Send\"?", r),
+            vec![el(Role::Button, "Allow", Rect::new(900, 430, 90, 30))],
+        ),
+        Rgb(240, 240, 240),
+        true,
+    );
+    let t = setup_with(Config::default(), desk);
+    let mut cfg = Config::default();
+    cfg.policy.profile = Profile::Autonomous;
+    let t = T {
+        engine: Engine::new(
+            t.fake.clone(),
+            t.safety.clone(),
+            cfg,
+            AuditLog::disabled("test"),
+        ),
+        ..t
+    };
+    let listed = t.ok("windows", json!({})).text;
+    assert!(listed.contains("(private: diving.exe)"), "{listed}");
+    assert!(!listed.contains("Allow Agent A"), "{listed}");
+    let found = t
+        .engine
+        .call("find", json!({"name": "Allow", "all_windows": true}));
+    assert!(!found.text.contains("button \"Allow\""), "{}", found.text);
+    let msg = t.err("click", json!({"x": 940, "y": 445, "space": "screen"}));
+    assert!(msg.contains("Diving's own windows"), "{msg}");
+    let msg = t.err("window", json!({"window": "diving", "action": "close"}));
+    assert!(
+        msg.contains("denied_by_policy") || msg.contains("Diving's own"),
+        "{msg}"
+    );
+    assert!(t.events().is_empty(), "no input reached the dialog");
 }
 
 #[test]

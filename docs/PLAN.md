@@ -149,8 +149,8 @@ and a recovery step.
   and never read. Password field values are never read; their pixels are
   masked.
 - Confirmations are native dialogs owned by Diving. Agents cannot act on
-  Diving's own windows (in every Diving process; until Phase 4 only the
-  agent's own process is covered), and a dialog button only counts when
+  Diving's own windows (in every Diving process: by program name and by
+  the `Diving.` window-class prefix), and a dialog button only counts when
   the click or key press was physical (not injected by any program).
   Default answer is deny; unanswered dialogs time out as deny.
 - Emergency stop: Esc pressed twice (by the user or any program other than

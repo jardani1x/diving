@@ -17,7 +17,7 @@ so check it before relying on it.
 | 1. OS-neutral core: engine, policy, safety, audit, tools, fake desktop | done | CI run 49800343422; 107 core tests at handoff |
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
-| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **next** | |
+| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **in progress**: 4.1 done | 4.1: `every_diving_process_is_off_limits_in_every_profile`, `another_diving_process_dialog_is_hidden_and_untouchable` |
 | 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** (in parallel with 4, §5) | |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
@@ -171,9 +171,10 @@ the log shows what an agent would have seen.
    stop during the question all count as deny. An "allow for this session"
    answer covers one agent connection only and ends with it (test
    `allow_for_session_belongs_to_one_connection_and_ends_with_it`).
-7. Agents cannot see or act on Diving's own windows. Today this covers only
-   the agent's own Diving process (`policy.rs`, by process id); step 4.1
-   extends it to every Diving process.
+7. Agents cannot see or act on Diving's own windows, in any Diving process:
+   `Policy::is_diving` matches this process, the programs `diving.exe` and
+   `diving-app.exe`, and window classes starting with `Diving.`. Every window
+   class Diving registers must use that prefix (`WINDOW_CLASS_PREFIX`).
 8. MCP over HTTP: loopback address only, a bearer token, and any foreign
    `Origin` rejected.
 9. Windows security boundaries are respected, never bypassed: elevated
@@ -364,16 +365,6 @@ Each step has **Do**, **Verify** and, where needed, **Done when**.
 
 Exit criterion (PLAN.md): a CI test that an injected click cannot answer a
 confirmation; a manual checklist in `docs/TESTING.md`.
-
-**4.1 Diving's windows are off-limits in every Diving process.**
-Do: `Policy` hides and protects only windows of its own process id today
-[src: `policy.rs`, "Diving's own windows"]. With one process per agent,
-agent B could see and click agent A's pill, tray menu or dialog. Extend the
-rule to every process whose executable is `diving.exe` or `diving-app.exe`,
-and to windows whose class names start with a Diving prefix that all Diving
-windows use.
-Verify: unit tests in `policy.rs` with a Diving window from another process
-id (hidden from `windows`/`observe`, every action denied).
 
 **4.2 Application manifest for `diving.exe`.**
 Do: embed a manifest that turns on Common Controls 6 (TaskDialogIndirect
@@ -584,7 +575,6 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 |---|---|---|
 | Agents that also have a general shell can bypass Diving: they can script input themselves, reset the stop event, or read the HTTP token. All of it runs as the same Windows user. | The stop and the policy only govern what agents do through Diving | State the limit plainly in README and SECURITY.md. Users who need the stop to bind should not give a desktop agent an unrestricted shell. Diving never tells agents how to resume (tested). |
 | The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | Keep the check small and unit-tested in core; CI proves injected clicks are refused; the manual checklist proves physical clicks work |
-| Until 4.1, agents can see and click windows of other Diving processes | An agent could press another agent's pill or tray items | Step 4.1, with tests, before the pill and tray exist |
 | The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Control and direction-changing characters are already replaced and the name is cut to 60 characters (`Caller::new`, tested); 4.7 must still label it as the agent's own claim |
 | `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later; its effect on GDI capture is unverified | The pill could appear in agent screenshots | Verify on CI (4.5); mask its rectangle as a fallback |
 | Clients on older MCP protocol versions | rmcp negotiates, but behaviour differs (initialize handshake, sessions) | Test a client pinned to an older version if rmcp allows it |
@@ -628,7 +618,7 @@ add that phase's paragraph.
 
 **Phase 4**
 
-> Do step 4.1 first. All Win32 UI code goes in `crates/diving-windows`;
+> Step 4.1 is done. All Win32 UI code goes in `crates/diving-windows`;
 > decisions that can be tested without Windows go in `diving-core`. Extend
 > `diving-fixture` with helper modes when a test needs another process to
 > click or type.
