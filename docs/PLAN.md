@@ -173,13 +173,19 @@ GitHub Actions `windows-latest` (no Windows machine is reachable from the
 build environment), so Phase 0 proves that channel before anything depends
 on it.
 
-- [ ] **Phase 0: verification channel.** Workspace skeleton, a Windows probe
+- [x] **Phase 0: verification channel.** Workspace skeleton, a Windows probe
   binary, CI on `windows-latest` that runs it against the runner's desktop.
   Exit: CI shows UIA, EnumWindows, GDI capture and SendInput working on the
   runner, and results are readable from the build environment.
-- [ ] **Phase 1: OS-neutral core.** Geometry, keys, tree, image, policy,
+  *Result (CI run 49793849336): session 2, input desktop "Default", UIA root
+  "Desktop 1", 68 top-level windows, a 1024x768 GDI capture with 879
+  distinct colours, and SendInput moved the cursor exactly to (341, 256).*
+- [~] **Phase 1: OS-neutral core.** Geometry, keys, tree, image, policy,
   safety, audit, config, tool schemas, Engine + FakePlatform. Exit: unit and
   engine tests pass on Linux and Windows.
+  *101 tests pass on Linux; the Windows run is pending CI. Review fixes: a
+  covered window is raised only after permission; typing facts fall back to
+  the foreground window; an allow list also limits `launch`.*
 - [ ] **Phase 2: Windows platform.** Capture, UIA, input, windows/processes,
   hooks, hotkey, stop event, lease, OCR, clipboard, launch. Exit: end-to-end
   tests on the CI runner against a fixture app (type, click, toggle, read
