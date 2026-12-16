@@ -93,7 +93,7 @@ events, failing safe when hooks die), not as verified code.
  |  Engine (OS-neutral, crates/diving-core)                                                      |
  |   tool schemas + argument validation -> policy (profile, app rules, risk) -> confirmation     |
  |   -> lease + stop checks -> platform call -> audit record -> result (text + image)            |
- |   element refs (e12), screenshot coordinate maps, session grants, rate limits                 |
+ |   element refs (e12), screenshot coordinate maps, per-connection grants, rate limits          |
  |        |                                                                                      |
  |  Platform trait  <---  FakePlatform (tests, --fake demo on any OS)                            |
  |        |                                                                                      |
@@ -211,9 +211,24 @@ on it.
   OCR. Review fixes: `replace` empties fields through the value pattern
   (classic edit fields ignore Ctrl+A), and the safety section now matches
   the hook re-arming the code does.*
-- [ ] **Phase 3: MCP.** rmcp server over stdio and Streamable HTTP with
+- [x] **Phase 3: MCP.** rmcp server over stdio and Streamable HTTP with
   token/Origin checks. Exit: protocol tests with an rmcp client on Linux
   (FakePlatform) and a stdio session against the real platform on CI.
+  *Result (CI run 49852275384): `diving mcp`, `diving serve`, `diving stop` and
+  `diving status`. Protocol tests with the rmcp client pass on Linux and
+  Windows: 18 tools with annotations, results with images, typed errors with
+  their next step, cancelling a call, an agent leaving mid-call, the audit
+  log naming each agent, HTTP refusing a missing or wrong token (401) and a
+  foreign Origin or Host (403). On the runner, an agent fills in the
+  fixture's form through `diving mcp`, and `diving stop` ends a running
+  `type` part-way. Review fixes: calls carry their caller under the
+  engine's lock (concurrent HTTP agents were logged under each other's
+  names); "allow for this session" answers belong to one connection and
+  end with it (they were shared by every HTTP agent, forever); queued calls
+  wait as futures, not threads, and a call cancelled in the queue is still
+  logged; ending an HTTP session cancels its calls at once instead of
+  after rmcp's 5 s drain; stray stdout prints fail clippy; agent names
+  cannot fake lines or reorder text.*
 - [ ] **Phase 4: Safety UI.** Tray, pill, highlight, TaskDialog confirmations
   with the physical-input check. Exit: CI test that an injected click cannot
   answer a confirmation; manual checklist in `docs/TESTING.md`.

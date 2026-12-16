@@ -16,9 +16,9 @@ so check it before relying on it.
 | 0. Verification channel: CI on a real Windows desktop | done | CI run 49793849336 |
 | 1. OS-neutral core: engine, policy, safety, audit, tools, fake desktop | done | CI run 49800343422; 107 core tests at handoff |
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
-| 3. MCP server (stdio and HTTP), CLI skeleton | **next** | `crates/diving/src/main.rs` only prints the version |
-| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | not started | |
-| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | not started | |
+| 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
+| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **next** | |
+| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** (in parallel with 4, §5) | |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
 Start from the tip of branch `claude/nice-lovelace-8lg66y` (the commit that
@@ -33,10 +33,16 @@ any process; the user taking over with keys or the mouse wheel; the
 cross-process stop event and actor lease; cancelling a call
 (`Engine::call_with` with a `CancelToken`).
 
+Agents connect over MCP [CI]: `diving mcp` (stdio, one process per agent)
+and `diving serve` (Streamable HTTP on loopback, bearer token, `Host` and
+`Origin` checks). Each connection is its own `Caller`: the log, the
+confirmation request and the lease name it, and "allow for this session"
+answers end with it. A client cancelling a request, closing stdin, or
+ending its HTTP session (`DELETE`) cancels its calls at once. `diving
+stop` stops every agent; `diving status` shows the stop and who acts.
+
 What does not exist yet, and what that means:
 
-- No way for an agent to connect (Phase 3). End users can use nothing
-  before Phase 3 ships.
 - `WindowsPlatform::confirm` returns `ConfirmAnswer::Unavailable`, which the
   engine treats as a refusal [src]. In the default `assist` profile, every
   action that needs a confirmation is refused until Phase 4 adds the dialog:
@@ -60,15 +66,17 @@ rust-toolchain.toml        Rust 1.97.0 pinned
 docs/PLAN.md               decisions, architecture, phases and their status
 docs/HANDOFF.md            this file
 crates/diving-core/        OS-neutral; #![forbid(unsafe_code)]; no OS calls
-  src/engine/mod.rs        Engine::new/call/call_with/set_client; gating, input
-                           sequencing, stop and cancel checks; AGENT_GUIDE
+  src/engine/mod.rs        Engine::new/call/call_with/call_as/end_connection; Caller
+                           (agent name + connection); gating, input sequencing,
+                           stop and cancel checks; AGENT_GUIDE
   src/engine/observe.rs    observe, screenshot, find, read, windows, status, wait
   src/engine/act.rs        click, type, key, scroll, drag, move_mouse, element,
                            window, launch, clipboard, batch
   src/engine/tests.rs      engine tests against FakePlatform
   src/tools.rs             tools::definitions(): the 18 tools (name, title, description,
                            JSON schema, read_only/destructive/open_world) and argument parsing
-  src/policy.rs            profiles, deny/read-only/allow lists, risk rules, rate limits
+  src/policy.rs            profiles, deny/read-only/allow lists, risk rules, rate limits;
+                           Grants ("allow for this session", per connection)
   src/safety.rs            SafetyState (stop, resume, listener, physical_press_within),
                            INPUT_TAG, EscapeDetector, KeyWatch (Esc Esc and hotkey), Held
   src/config.rs            Config::load, DEFAULT_CONFIG_TOML (commented template),
@@ -93,7 +101,16 @@ crates/diving-windows/     the only crate with unsafe Windows code
   src/bin/probe.rs         Phase 0 desktop probe
   src/bin/fixture.rs       test app (a form) and helper modes that act as "another process"
   tests/e2e.rs             17 desktop tests (#[ignore]; run on the CI runner)
-crates/diving/             the `diving` binary; Phase 3 starts here
+  src/acl.rs               restrict_to_current_user (the HTTP token file's DACL)
+crates/diving/             the `diving` binary
+  src/main.rs              clap commands mcp, serve, stop, status; stdio serving
+  src/mcp.rs               Hub (shared engine, one-at-a-time call queue, open calls)
+                           and DivingServer (one per agent connection); WatchEnd
+  src/http.rs              `diving serve`: token file, middleware, DELETE cancels
+  src/setup.rs             config (first-run file), audit log, platform (--fake)
+  src/control.rs           `diving stop` and `diving status` (the only stdout prints)
+  tests/mcp.rs http.rs     protocol tests against --fake (Linux and Windows)
+  tests/desktop.rs         MCP against the real desktop (#[ignore]; CI runner)
 ```
 
 ## 3. Working rules
@@ -151,7 +168,9 @@ the log shows what an agent would have seen.
 5. The deny, read-only and allow lists apply in every profile. `autonomous`
    only skips confirmations.
 6. Confirmations default to deny. A timeout, "nobody can be asked", and a
-   stop during the question all count as deny.
+   stop during the question all count as deny. An "allow for this session"
+   answer covers one agent connection only and ends with it (test
+   `allow_for_session_belongs_to_one_connection_and_ends_with_it`).
 7. Agents cannot see or act on Diving's own windows. Today this covers only
    the agent's own Diving process (`policy.rs`, by process id); step 4.1
    extends it to every Diving process.
@@ -162,7 +181,8 @@ the log shows what an agent would have seen.
 10. Every tool call is audited. Typed text is logged only while
     `privacy.log_typed_text` is on (the default), and never for password
     fields.
-11. `diving mcp` writes nothing to stdout except the protocol.
+11. `diving mcp` writes nothing to stdout except the protocol. Clippy denies
+    `print_stdout` in every crate except `control.rs` and the test binaries.
 12. Only the user resumes. Every way to resume needs a physical click or key
     press on Diving's own prompt, and no text an agent sees names a way to
     resume (test `agents_are_never_told_how_to_resume`).
@@ -265,60 +285,54 @@ and report instead of working around it.
 - `Engine::set_client(name)` names the agent in confirmations, the
   indicator and the audit log.
 
-### 4.4 rmcp 3.15.0, the MCP SDK [src: crate source]
+### 4.4 rmcp 3.15.0, the MCP SDK [src: crate source; CI: the tests in `crates/diving/tests`]
 
-- Its HTTP side uses `http` 1, `hyper` 1 and `tower-service` 0.3; its own
-  examples use `axum` 0.8. Use axum 0.8.
-- Features: `server`, `transport-io` (stdio),
-  `transport-streamable-http-server`; in tests also `client`,
-  `transport-child-process` and `transport-streamable-http-client-reqwest`.
-  Set `default-features = false`.
-- `ServerHandler`: `get_info() -> ServerConfig`, an alias of
-  `InitializeResult` (`protocol_version`, `capabilities`, `server_info:
-  Implementation`, `instructions`), built with `InitializeResult::new(caps)`
-  and `.with_instructions(..)`; `list_tools(..) -> ListToolsResult`
-  (`ListToolsResult::with_all_items(tools)`); `call_tool(request:
-  CallToolRequestParams, context) -> CallToolResponse`, which implements
-  `From<CallToolResult>`. The capabilities builder exists; check the exact
-  name of its "enable tools" method [?].
-- `CallToolRequestParams { name, arguments: Option<JsonObject>, meta, .. }`.
-- `CallToolResult::success(Vec<ContentBlock>)` and `::error(..)`;
-  `ContentBlock::text(..)` and `ContentBlock::image(base64, mime)`. Return
-  tool failures as `CallToolResult::error`, never as protocol errors:
-  clients show protocol errors as opaque failures, and the agent loses the
-  recovery step.
-- `Tool::new(name, description, Arc<JsonObject>)`, `.with_title(..)`,
-  `.with_annotations(..)`; `ToolAnnotations::new().read_only(..)
-  .destructive(..)`, plus fields `open_world_hint` and `idempotent_hint`.
-- `RequestContext { ct: CancellationToken, meta, peer, .. }`. `ct` is
-  cancelled when the client cancels the request. The client's name comes
-  from `context.meta.client_info()` (protocol 2026-07-28 sends it with every
-  request) or from `context.peer.peer_info()` (older protocol versions, from
-  `initialize`).
-- The newest protocol, `2026-07-28` (`ProtocolVersion::LATEST`), has no
-  `initialize` handshake and no HTTP sessions (SEP-2567). Each HTTP request
-  stands alone, so one HTTP server shares one Engine among its clients.
-- Stdio: `transport::stdio()`; serve with `handler.serve(stdio()).await?`,
-  then `.waiting().await`.
-- HTTP: `StreamableHttpService::new(factory, Arc<session manager>, config)`,
-  with `session::local::LocalSessionManager` or
-  `session::never::NeverSessionManager`. `StreamableHttpServerConfig` checks
-  `Host` against loopback names by default (protection from DNS rebinding);
-  `allowed_origins` with `.enforce_origin_validation()` rejects foreign
-  `Origin` headers; `max_request_body_bytes` limits request bodies.
-- The client API (how to call tools and how to cancel a request from the
-  client) was not studied [?]. Read it in the crate source before writing
-  the tests in 3.7.
+`crates/diving/src/mcp.rs` and `http.rs` show the working use of each API
+below. Check anything new against the rmcp 3.15.0 source in the cargo
+registry: it differs from older releases.
+
+- Server: `get_info()` returns `InitializeResult::new(ServerCapabilities::
+  builder().enable_tools().build())` with `.with_server_info(..)` and
+  `.with_instructions(..)`. Tool failures are `CallToolResult::error(..)`,
+  never protocol errors (the agent would lose the recovery step).
+- The client's name: `context.client_info()` (title, else name), for both
+  protocol generations.
+- Cancellation: a client that drops a pending `call_tool` future sends
+  `notifications/cancelled`, which cancels `context.ct` [CI].
+- When the input ends (stdin closed, or an HTTP session deleted), rmcp lets
+  running handlers finish for up to 5 s and does not cancel `context.ct`.
+  Diving cuts this short itself: `WatchEnd` on stdin, and the `DELETE`
+  middleware for HTTP sessions (5.0 s to about 5 ms, measured).
+- A dropped HTTP connection is not a cancellation (MCP Streamable HTTP: the
+  client may resume the stream). Calls then run to completion, bounded by
+  each tool's own limits. The user's stop still ends them.
+- HTTP: `StreamableHttpService::new(factory, Arc<LocalSessionManager>,
+  config)`. rmcp calls the factory once per session, once per request on
+  the sessionless newest protocol (2026-07-28), and for throwaway lookups,
+  so each `DivingServer` is a connection and a sessionless request is a
+  connection of its own (its "allow for this session" answers cannot
+  outlive it: fail-safe). Sessions idle for 300 s are closed.
+  `context.extensions` holds the request's `http::request::Parts`
+  (`Mcp-Session-Id` header).
+- `StreamableHttpServerConfig::default()` checks `Host` against loopback
+  names; `.with_allowed_origins(..)`, `.enforce_origin_validation()` and
+  `.with_max_request_body_bytes(..)` do the rest. A foreign `Host` or
+  `Origin` gets 403 [CI].
+- Stdio: `transport::io::stdio_pipes()`. A pending read of stdin cannot be
+  cancelled: shut the runtime down with a timeout, do not wait for it.
+- Client side (tests): `ClientConfig::new(caps, Implementation)` (not the
+  deprecated `ClientInfo`); `serve((reader, writer))` for a child process's
+  pipes; `StreamableHttpClientTransport::from_config(
+  StreamableHttpClientTransportConfig::with_uri(url).auth_header(token))`,
+  with the raw token (rmcp adds `Bearer`).
 
 ## 5. Plan for the remaining work
 
 ```
-Phase 3: MCP server, CLI skeleton --+--> Phase 4: safety UI ----------------+
-                                    +--> Phase 5: agent loop, CLI, setup ---+--> Phase 6: packaging, docs, review
+(Phases 0-3 done) --+--> Phase 4: safety UI ----------------+
+                    +--> Phase 5: agent loop, CLI, setup ---+--> Phase 6: packaging, docs, review
 ```
 
-- Phase 3 comes first: everything else plugs into the `diving` binary it
-  creates.
 - Phases 4 and 5 touch different code (Phase 4: Windows UI in
   `diving-windows`; Phase 5: `crates/diving`), so two workers can do them at
   the same time on separate `claude/...` branches. They will both change
@@ -334,123 +348,17 @@ Phase 3: MCP server, CLI skeleton --+--> Phase 4: safety UI ----------------+
 
 Each step has **Do**, **Verify** and, where needed, **Done when**.
 
-### Phase 3: MCP server and CLI skeleton
+### What later phases build on (from Phase 3)
 
-Exit criterion (PLAN.md): protocol tests with an rmcp client on Linux
-(FakePlatform), and a stdio session against the real platform on CI.
-
-**3.1 Dependencies.**
-Do: add `tokio` (features `rt-multi-thread`, `macros`, `io-std`, `sync`,
-`time`, `signal`), `rmcp` 3.15.0 (§4.4), `axum` 0.8, `clap` 4 with
-`derive`, `tracing` and `tracing-subscriber` (`fmt`, `env-filter`) to
-`[workspace.dependencies]`; in `crates/diving`, add rmcp's client features
-and a temporary-directory crate as dev-dependencies.
-Verify: the four checks in §3.2, including the Windows cross-check.
-Done when: the workspace builds and the new `Cargo.lock` is committed.
-
-**3.2 `crates/diving/src/mcp.rs`: the server.**
-Do: `DivingServer { engine: Arc<Engine>, tools: Arc<Vec<rmcp Tool>> }`
-implementing `ServerHandler`:
-- `get_info`: tools capability on; `server_info` with name `diving`, title
-  `Diving`, version `env!("CARGO_PKG_VERSION")`; instructions
-  `diving_core::AGENT_GUIDE`.
-- `list_tools`: one rmcp `Tool` per entry of `tools::definitions()`: name,
-  title, description, the schema object, and annotations from `read_only`,
-  `destructive` and `open_world`.
-- `call_tool`: arguments as a `serde_json::Value` (`{}` when absent); when
-  the client's name (§4.4; prefer its title) changes, call
-  `engine.set_client(..)`; run `engine.call_with(name, args, &token)`
-  inside `tokio::task::spawn_blocking`; in a `tokio::select!`, when
-  `context.ct` is cancelled call `token.cancel()`, and still await the task;
-  turn the `ToolOutput { text, image, is_error }` into a `CallToolResult`:
-  a text block, plus an image block (base64 of `image.data`, `image.mime`)
-  when there is an image; `error(..)` when `is_error`.
-Verify: unit tests with `FakePlatform::demo(safety)`: 18 tools; every schema
-is an object; annotations match the flags; an engine error becomes
-`is_error: true` with the error code and "Next step".
-Done when: these tests pass.
-
-**3.3 `diving mcp [--fake] [--config PATH]`: stdio.**
-Do:
-- A clap command in `main.rs` and a tokio runtime.
-- Logging with `tracing` to a file in `Paths::current().logs_dir()`, and
-  warnings to stderr. Nothing goes to stdout but the protocol.
-- Configuration: with `paths = Paths::current()`, `Config::load(path)`
-  returns the defaults when the file does not exist [src]; on first run, also write
-  `diving_core::config::DEFAULT_CONFIG_TOML` to `paths.config_file()` so
-  that users get a commented file to edit. If the file is invalid, print the
-  error to stderr and exit with a non-zero code.
-- Audit: `audit::prune(&logs, config.privacy.log_retention_days, now)`;
-  `AuditLog::open(&logs, &audit::new_session_id(), header)`, with the
-  version, profile and process id in the header.
-- Platform: with `--fake`, `FakePlatform::demo(safety)`; on Windows,
-  `WindowsPlatform::new(safety, &config)` (cheap: the hooks arm on the first
-  tool call); elsewhere, an error that names `--fake`.
-- `Engine::new(platform, safety, config, audit)`; serve over stdio until the
-  client closes stdin. Let the platform drop normally, which removes the
-  hooks: no `std::process::exit` before that.
-Verify: the tests in 3.7.
-Done when: a client can list and call tools over stdio.
-
-**3.4 `diving serve [--fake]`: Streamable HTTP.**
-Do:
-- Listen on `config.http.bind`, which `Config::validate` already restricts to
-  loopback addresses [src].
-- Token: 32 random bytes as hex in `paths.data_dir.join("http-token")`,
-  created once and readable only by the user (on Windows a
-  DACL for the current user's SID; the `Win32_Security_Authorization`
-  feature is already on [src]; on Linux mode 0600). Print the URL and how to
-  pass the token to stderr, never the token itself.
-- `/mcp` serves `StreamableHttpService` with one shared `DivingServer`.
-  Middleware: `Authorization: Bearer <token>` compared in constant time,
-  otherwise 401. `allowed_origins` from the config with
-  `.enforce_origin_validation()`. Keep rmcp's loopback `Host` check. Limit
-  request bodies.
-Verify: the HTTP tests in 3.7.
-Done when: clients with the token work; a missing or wrong token gets 401;
-a foreign `Origin` gets 403.
-
-**3.5 `diving stop` and `diving status`.**
-Do (Windows): `stop` calls `StopBridge::open()?.signal("stopped with diving
-stop")`. `status` prints whether agents are stopped, the reason, and which
-agent holds the lease (add a small public reader of `ACTOR_INFO` to
-`lease.rs`; there is none yet [src]). On other systems, explain and exit
-with code 2. Do **not** add `diving resume` here: resuming needs the
-physical-input check from Phase 4 (invariant 12, step 4.8).
-Verify: a Windows desktop test: during a long `type` sent through MCP, run
-`diving stop`; the call ends with `stopped_by_user`. The test then resets
-the stop itself with `diving_windows::StopBridge::open()?.reset()` (test
-code only), and the next call works.
-Done when: this test passes on CI.
-
-**3.6 Shutdown.**
-Do: Ctrl+C and the client going away end calls in progress through their
-cancel tokens, then drop the platform. The engine releases held keys when a
-call is cancelled or stopped [src].
-Verify: a Linux test that closes stdin during `wait {"seconds": 20}` and
-sees the process exit within a few seconds.
-
-**3.7 Tests.**
-Do:
-- Linux, `crates/diving/tests/mcp.rs`: start `env!("CARGO_BIN_EXE_diving")
-  mcp --fake` with `DIVING_HOME` set to a temporary directory, through
-  rmcp's `TokioChildProcess`. Check the server info; 18 tools; `status`;
-  `observe {"screenshot": true}` (text with refs, plus an image block); an
-  invalid call (`isError`, text starting with `invalid_arguments:`);
-  cancelling `wait {"seconds": 20}` ends it within about a second; the audit
-  log in the temporary directory has one record per call naming the client.
-- Linux, HTTP: start `diving serve --fake` on a free loopback port: 401
-  without a token and with a wrong one; 403 with `Origin:
-  https://evil.example`; tools/list works with the token.
-- Windows CI: a new `#[ignore]` test in `crates/diving/tests/` (find the
-  fixture as §4.2 says): start `diving-fixture`, connect to `diving mcp`
-  with the real platform through the rmcp client, fill in the fixture's form
-  with MCP tool calls and check the fixture's state file; then the stop test
-  from 3.5. Add a line for it to the CI step "Desktop end-to-end tests".
-Done when: all pass locally on Linux and on CI on Windows.
-
-**3.8 Close the phase** (§3.9). Add a README section "Connect an agent" with
-the stdio command line.
+- Every agent connection is a `mcp::DivingServer` made by `Hub::connect`,
+  and every engine call carries a `Caller`. The confirmation dialog (4.7)
+  gets `ConfirmRequest.client`, already stripped of control and
+  direction-changing characters and cut to 60 characters
+  (`Caller::new`); it still has to be labelled as the agent's own claim.
+- New commands go in `crates/diving/src/main.rs`; anything that prints to
+  stdout belongs in `control.rs` (the clippy rule in invariant 11).
+- `crates/diving/tests/desktop.rs` is the pattern for MCP-level tests on the
+  real desktop: the fixture, a `diving mcp` child, and the rmcp client.
 
 ### Phase 4: Safety UI
 
@@ -677,13 +585,14 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 | Agents that also have a general shell can bypass Diving: they can script input themselves, reset the stop event, or read the HTTP token. All of it runs as the same Windows user. | The stop and the policy only govern what agents do through Diving | State the limit plainly in README and SECURITY.md. Users who need the stop to bind should not give a desktop agent an unrestricted shell. Diving never tells agents how to resume (tested). |
 | The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | Keep the check small and unit-tested in core; CI proves injected clicks are refused; the manual checklist proves physical clicks work |
 | Until 4.1, agents can see and click windows of other Diving processes | An agent could press another agent's pill or tray items | Step 4.1, with tests, before the pill and tray exist |
-| The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Label the name as the agent's, strip control characters, cut it short (4.7) |
+| The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Control and direction-changing characters are already replaced and the name is cut to 60 characters (`Caller::new`, tested); 4.7 must still label it as the agent's own claim |
 | `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later; its effect on GDI capture is unverified | The pill could appear in agent screenshots | Verify on CI (4.5); mask its rectangle as a fallback |
 | Clients on older MCP protocol versions | rmcp negotiates, but behaviour differs (initialize handshake, sessions) | Test a client pinned to an older version if rmcp allows it |
 | Whether the hooks see keys while an elevated window has focus [?] | Esc Esc might not work over an elevated app | Test on the runner; the tray and pill Stop still work; document |
 | Unsigned binaries | SmartScreen warnings when installing | Document; sign only with a certificate the owner provides |
 | One display at 100 % on the runner | Multi-monitor and high-DPI paths are only unit-tested | The manual checklist; the coordinate maths has unit tests |
-| One shared Engine in HTTP mode | Two HTTP agents would share refs and settings | Document: one agent per HTTP server; prefer stdio, one process per agent |
+| One shared Engine in HTTP mode | Two HTTP agents share element refs and settings (not grants: those are per connection) | Documented in `http.rs` and the README: one agent per HTTP server; prefer stdio, one process per agent |
+| An HTTP client that disconnects without `DELETE` or a cancel | Its running call goes on until the tool's own limit (the MCP spec says a disconnect is not a cancellation) | The user's stop ends it; tools are bounded in time; revisit if a client is seen doing this |
 | A stuck platform call holds the engine mutex | That agent's later calls wait | UIA calls time out and abandon stuck workers; keep every new platform call bounded in time |
 
 ## 9. Delegation prompts
@@ -716,12 +625,6 @@ add that phase's paragraph.
 >    (at least three concrete weaknesses found and fixed), and report what
 >    you built, how it was verified, what is unverified, and the strongest
 >    remaining risk.
-
-**Phase 3**
-
-> Read §4.4 before writing any rmcp code, and check every rmcp API you use
-> against the rmcp 3.15.0 source in the cargo registry, not from memory: it
-> differs from older releases. Do not add `diving resume` in this phase.
 
 **Phase 4**
 
