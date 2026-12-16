@@ -771,10 +771,17 @@ fn covered_targets_are_raised_only_after_permission() {
         let h = d.handle_of("Request a read receipt").unwrap();
         d.node_mut(h).unwrap().name = "Delete draft".into();
     }
-    let r = ref_of(&t.ok("find", json!({"role": "checkbox", "all_windows": true})).text, "Delete draft");
+    let r = ref_of(
+        &t.ok("find", json!({"role": "checkbox", "all_windows": true}))
+            .text,
+        "Delete draft",
+    );
     let msg = t.err("click", json!({"ref": r}));
     assert!(msg.contains("declined"), "{msg}");
-    assert!(t.fake.desk().window_actions.is_empty(), "declined click must not raise the window");
+    assert!(
+        t.fake.desk().window_actions.is_empty(),
+        "declined click must not raise the window"
+    );
     assert!(t.events().is_empty());
     t.fake.desk().answers.push_back(ConfirmAnswer::Allow);
     t.ok("click", json!({"ref": r}));

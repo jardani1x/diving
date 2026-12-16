@@ -180,10 +180,10 @@ on it.
   *Result (CI run 49793849336): session 2, input desktop "Default", UIA root
   "Desktop 1", 68 top-level windows, a 1024x768 GDI capture with 879
   distinct colours, and SendInput moved the cursor exactly to (341, 256).*
-- [~] **Phase 1: OS-neutral core.** Geometry, keys, tree, image, policy,
+- [x] **Phase 1: OS-neutral core.** Geometry, keys, tree, image, policy,
   safety, audit, config, tool schemas, Engine + FakePlatform. Exit: unit and
   engine tests pass on Linux and Windows.
-  *101 tests pass on Linux; the Windows run is pending CI. Review fixes: a
+  *101 tests pass on Linux and on Windows (CI run 49800343422). Review fixes: a
   covered window is raised only after permission; typing facts fall back to
   the foreground window; an allow list also limits `launch`.*
 - [ ] **Phase 2: Windows platform.** Capture, UIA, input, windows/processes,
