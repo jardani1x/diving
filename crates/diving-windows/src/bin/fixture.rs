@@ -12,6 +12,8 @@
 //! Helper modes (no window):
 //!   --inject-escape        press Esc twice as an ordinary (untagged) injector
 //!   --inject-key MS        wait MS milliseconds, then press F24 (a harmless key)
+//!   --inject-wheel MS      wait MS milliseconds, then turn the mouse wheel one notch
+//!   --inject-hotkey        press Ctrl+Alt+End (the default stop hotkey)
 //!   --signal-stop          signal the shared emergency stop
 //!   --hold-lease MS        take the actor lease, print "held", keep it MS ms
 
@@ -48,8 +50,9 @@ mod win {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-        SetFocus, VIRTUAL_KEY, VK_ESCAPE, VK_F24,
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, SetFocus, VIRTUAL_KEY,
+        VK_CONTROL, VK_END, VK_ESCAPE, VK_F24, VK_MENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         BM_GETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW,
@@ -105,6 +108,22 @@ mod win {
                     1
                 }
             }
+            Some("--inject-wheel") => {
+                let ms = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+                std::thread::sleep(Duration::from_millis(ms));
+                if send_wheel(-120) { 0 } else { 1 }
+            }
+            Some("--inject-hotkey") => {
+                let ok = send_keys(&[
+                    (VK_CONTROL, false),
+                    (VK_MENU, false),
+                    (VK_END, false),
+                    (VK_END, true),
+                    (VK_MENU, true),
+                    (VK_CONTROL, true),
+                ]);
+                if ok { 0 } else { 1 }
+            }
             Some("--signal-stop") => match diving_windows::StopBridge::open() {
                 Ok(stop) => {
                     stop.signal("stop signaled by the e2e fixture");
@@ -148,6 +167,26 @@ mod win {
         // SAFETY: a slice of fully initialised keyboard INPUT records.
         let n = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
         n as usize == inputs.len()
+    }
+
+    /// One wheel event at the cursor; negative scrolls down.
+    fn send_wheel(delta: i32) -> bool {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: delta as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        // SAFETY: one fully initialised mouse INPUT record.
+        let n = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        n == 1
     }
 
     fn inject_escape() -> i32 {

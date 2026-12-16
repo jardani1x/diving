@@ -104,6 +104,15 @@ impl Rig {
     }
 
     fn with(cfg: Config) -> Rig {
+        Rig::build(cfg, true)
+    }
+
+    /// A fixture that is not always on top (so other windows can cover it).
+    fn plain() -> Rig {
+        Rig::build(config(), false)
+    }
+
+    fn build(cfg: Config, topmost: bool) -> Rig {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let title = format!("Diving Fixture {}-{n}", std::process::id());
         let state =
@@ -112,7 +121,8 @@ impl Rig {
         let fixture = Command::new(FIXTURE)
             .args(["--title", &title, "--state"])
             .arg(&state)
-            .args(["--topmost", "--exit-after", "120"])
+            .args(if topmost { &["--topmost"][..] } else { &[][..] })
+            .args(["--exit-after", "120"])
             .spawn()
             .expect("start diving-fixture");
         let safety = Arc::new(SafetyState::new());
@@ -542,23 +552,21 @@ fn a_stop_from_another_process_reaches_this_one() {
     rig.ok("click", json!({"ref": name}));
 }
 
-#[test]
-#[ignore = "drives the real desktop; run on the CI runner"]
-fn the_user_taking_over_interrupts_typing() {
+/// The "user" (a helper process, untagged input) acts 600 ms into a long
+/// typing action: the typing stops part-way and resumes once they are idle.
+fn takeover_interrupts_typing(user_action: &[&str]) {
     let mut cfg = config();
     cfg.input.type_delay_ms = 15;
     let rig = Rig::with(cfg);
     let notes = rig.ref_of(NOTES);
     rig.ok("click", json!({"ref": notes})); // arms the hooks
+    // 300 characters at 15 ms or more each take at least 4.5 s.
     let long = "abcdefghij".repeat(30);
-    // The "user" presses a key 600 ms into the typing (300 characters at
-    // 15 ms or more each take at least 4.5 s).
-    let user = Command::new(FIXTURE)
-        .args(["--inject-key", "600"])
+    let mut user = Command::new(FIXTURE)
+        .args(user_action)
         .spawn()
         .expect("start the helper");
     let e = rig.err("type", json!({"ref": notes, "text": long}));
-    let mut user = user;
     let _ = user.wait();
     assert!(e.starts_with("user_active"), "{e}");
     let typed = rig.text_of(&notes);
@@ -573,8 +581,160 @@ fn the_user_taking_over_interrupts_typing() {
         "typed text is not a prefix: {typed:?}"
     );
     // Once the user has been idle long enough, typing works again.
-    std::thread::sleep(Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(1600));
     rig.ok("type", json!({"ref": notes, "text": "!"}));
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_key_press_by_the_user_interrupts_typing() {
+    takeover_interrupts_typing(&["--inject-key", "600"]);
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_mouse_wheel_by_the_user_interrupts_typing() {
+    takeover_interrupts_typing(&["--inject-wheel", "600"]);
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_stop_hotkey_from_another_process_stops() {
+    let rig = Rig::new();
+    let name = rig.ref_of(NAME);
+    rig.ok("click", json!({"ref": name})); // arms the hooks
+    assert!(
+        helper(&["--inject-hotkey"]),
+        "the helper could not press the hotkey"
+    );
+    assert!(rig.wait_stopped(true), "Ctrl+Alt+End did not stop Diving");
+    assert!(
+        rig.safety.stop_reason().contains("hotkey"),
+        "{}",
+        rig.safety.stop_reason()
+    );
+    let e = rig.err("click", json!({"ref": name}));
+    assert!(e.starts_with("stopped_by_user"), "{e}");
+    rig.safety.resume();
+    assert!(rig.wait_stopped(false));
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_covered_window_is_raised_before_clicking() {
+    let rig = Rig::plain();
+    let subscribe = rig.ref_of(SUBSCRIBE);
+    // A second fixture opens at the same place, on top of the first.
+    let title = format!("{} cover", rig.title);
+    let mut cover = Command::new(FIXTURE)
+        .args(["--title", &title, "--exit-after", "60"])
+        .spawn()
+        .expect("start the covering fixture");
+    let cover_id = wait_for(Duration::from_secs(15), || {
+        rig.platform
+            .windows()
+            .ok()?
+            .into_iter()
+            .find(|w| w.title == title)
+            .map(|w| w.id)
+    })
+    .expect("the covering window did not appear");
+    rig.platform
+        .window_action(cover_id, WindowAction::Focus)
+        .expect("focus the covering window");
+    let p = rig.node(SUBSCRIBE).rect.center();
+    assert_eq!(
+        rig.platform.window_at(p).expect("window_at"),
+        Some(cover_id),
+        "the cover does not cover the checkbox"
+    );
+    rig.ok("click", json!({"ref": subscribe}));
+    assert_eq!(
+        rig.node(SUBSCRIBE).state.toggle,
+        Some(diving_core::tree::Toggle::On),
+        "the click did not reach the covered window"
+    );
+    let cover_tree = rig
+        .platform
+        .element_tree(&TreeRequest {
+            window: cover_id,
+            max_nodes: 500,
+            max_depth: 64,
+        })
+        .expect("the cover's tree");
+    fn toggle_of(n: &ElementNode) -> Option<diving_core::tree::Toggle> {
+        if n.automation_id == "103" {
+            return n.state.toggle;
+        }
+        n.children.iter().find_map(toggle_of)
+    }
+    assert_eq!(
+        toggle_of(&cover_tree),
+        Some(diving_core::tree::Toggle::Off),
+        "the click landed on the covering window"
+    );
+    let _ = cover.kill();
+    let _ = cover.wait();
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn scroll_and_drag_reach_the_app() {
+    let rig = Rig::new();
+    let notes = rig.ref_of(NOTES);
+    let lines: Vec<String> = (1..=80).map(|i| format!("line {i}")).collect();
+    rig.ok(
+        "element",
+        json!({"ref": notes, "action": "set_value", "value": lines.join("\r\n")}),
+    );
+    let scrollbar_value = || {
+        let n = rig.node(NOTES);
+        fn bar(n: &ElementNode) -> Option<String> {
+            if n.role == diving_core::tree::Role::ScrollBar {
+                return n.value.clone();
+            }
+            n.children.iter().find_map(bar)
+        }
+        bar(&n)
+    };
+    let before = scrollbar_value();
+    println!("scroll bar before: {before:?}");
+    rig.ok(
+        "scroll",
+        json!({"ref": notes, "direction": "down", "amount": 10}),
+    );
+    let after = wait_for(Duration::from_secs(3), || {
+        scrollbar_value().filter(|v| Some(v) != before.as_ref())
+    });
+    println!("scroll bar after: {after:?}");
+    assert!(after.is_some(), "scrolling did not move the scroll bar");
+
+    // Drag the window by its title bar.
+    let frame = |id| {
+        rig.platform
+            .windows()
+            .expect("windows")
+            .into_iter()
+            .find(|w| w.id == id)
+            .expect("listed")
+            .rect
+    };
+    let r0 = frame(rig.window);
+    let from = (r0.x + r0.w / 2, r0.y + 12);
+    let to = (from.0 + 80, from.1 + 50);
+    rig.ok(
+        "drag",
+        json!({"from_x": from.0, "from_y": from.1, "to_x": to.0, "to_y": to.1, "space": "screen"}),
+    );
+    let moved = wait_for(Duration::from_secs(3), || {
+        let r = frame(rig.window);
+        ((r.x - (r0.x + 80)).abs() <= 2 && (r.y - (r0.y + 50)).abs() <= 2).then_some(r)
+    });
+    assert!(
+        moved.is_some(),
+        "the window did not follow the drag: before {r0:?}, after {:?}",
+        frame(rig.window)
+    );
 }
 
 #[test]

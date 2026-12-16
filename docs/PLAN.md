@@ -155,8 +155,10 @@ and a recovery step.
 - Emergency stop: Esc pressed twice (physical), a configurable hotkey
   (default Ctrl+Alt+End), the tray menu, or the Stop button on the pill. A
   stop releases held keys and buttons, cancels in-flight calls and blocks
-  every Diving process until the user resumes. Losing the input hooks stops
-  the session (fail safe).
+  every Diving process until the user resumes. Injected input is refused
+  while the input hooks are not running; Windows removes a hook silently
+  when it once answers too slowly, so Diving checks before each input that
+  its hooks still see its own events and re-installs them if not.
 - Takeover: physical mouse or keyboard input during an injected-input action
   aborts it and pauses injected input until the user is idle; UIA pattern
   actions keep working because they do not touch the user's input.
