@@ -3,7 +3,9 @@
 //! other), a bearer token on every request, foreign `Host` and `Origin`
 //! headers refused (DNS-rebinding and browser protection).
 //!
-//! All HTTP clients share one engine, so element refs are shared too: use one
+//! Each HTTP session is its own agent connection: its "allow for this
+//! session" answers are its own and end with it, and the log names it. All
+//! sessions share one engine, though, so element refs are shared too: use one
 //! agent per HTTP server, or stdio (`diving mcp`), one process per agent.
 
 use std::fs::{self, OpenOptions};
@@ -14,13 +16,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 
-use crate::mcp::DivingServer;
+use crate::mcp::Hub;
 use crate::setup::{self, ServeOpts};
 
 /// Request bodies larger than this are refused (tool arguments are small).
@@ -53,8 +55,8 @@ pub fn run(opts: &ServeOpts) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let server = DivingServer::new(setup.engine.clone());
-    let inflight = server.inflight();
+    let hub = Arc::new(Hub::new(setup.engine.clone()));
+    let inflight = hub.inflight();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -81,15 +83,21 @@ pub fn run(opts: &ServeOpts) -> ExitCode {
             .enforce_origin_validation()
             .with_max_request_body_bytes(MAX_BODY);
         let stop_sessions = config.cancellation_token.clone();
-        let shared = server.clone();
+        // rmcp makes a server per HTTP session (and throwaway ones, e.g. to
+        // look up a tool's schema): each is its own agent connection.
+        let connections = hub.clone();
         let service = StreamableHttpService::new(
-            move || Ok(shared.clone()),
+            move || Ok(connections.connect()),
             Arc::new(LocalSessionManager::default()),
             config,
         );
-        let app = axum::Router::new().route_service("/mcp", service).layer(
-            middleware::from_fn_with_state(Arc::<str>::from(token), require_token),
-        );
+        let gate = Gate {
+            token: Arc::from(token),
+            hub: hub.clone(),
+        };
+        let app = axum::Router::new()
+            .route_service("/mcp", service)
+            .layer(middleware::from_fn_with_state(gate, require_token));
         eprintln!(
             "Diving serves MCP at http://{local}/mcp\n\
              Send the header `Authorization: Bearer <token>`; the token is in {}.",
@@ -98,7 +106,7 @@ pub fn run(opts: &ServeOpts) -> ExitCode {
         let served = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = tokio::signal::ctrl_c().await;
-                server.cancel_all();
+                hub.cancel_all();
                 stop_sessions.cancel();
             })
             .await;
@@ -121,20 +129,36 @@ pub fn run(opts: &ServeOpts) -> ExitCode {
     code
 }
 
-async fn require_token(State(token): State<Arc<str>>, req: Request, next: Next) -> Response {
+#[derive(Clone)]
+struct Gate {
+    token: Arc<str>,
+    hub: Arc<Hub>,
+}
+
+async fn require_token(State(gate): State<Gate>, req: Request, next: Next) -> Response {
     let given = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    if !same(given.as_bytes(), token.as_bytes()) {
+    if !same(given.as_bytes(), gate.token.as_bytes()) {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
             "Diving needs its token: send the header `Authorization: Bearer <token>`.\n",
         )
             .into_response();
+    }
+    // A client ending its session wants its calls to end now. (A dropped
+    // connection is not a cancellation in MCP: the client may resume.)
+    if req.method() == Method::DELETE
+        && let Some(id) = req
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+    {
+        gate.hub.cancel_session(id);
     }
     next.run(req).await
 }

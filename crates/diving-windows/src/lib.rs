@@ -3,6 +3,10 @@
 //! and the pure helpers below (argument quoting, pointer coordinates) are
 //! compiled and tested everywhere.
 
+// In `diving mcp`, stdout carries the MCP protocol: a stray print would
+// corrupt it. (The fixture and probe binaries are separate crates.)
+#![cfg_attr(not(test), deny(clippy::print_stdout))]
+
 pub mod cmdline;
 pub mod coords;
 

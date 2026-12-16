@@ -4,13 +4,14 @@
 mod common;
 
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use common::{Home, TestClient};
-use rmcp::ServiceExt;
+use common::{Home, Named, TestClient, call_records};
 use rmcp::model::CallToolRequestParams;
+use rmcp::service::RunningService;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{ClientHandler, RoleClient, ServiceExt};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
@@ -20,7 +21,25 @@ struct Server {
     url: String,
     addr: String,
     token: String,
-    _home: Home,
+    home: Home,
+}
+
+impl Server {
+    async fn connect<C: ClientHandler>(&self, client: C) -> RunningService<RoleClient, C> {
+        let transport = StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(self.url.clone())
+                .auth_header(self.token.clone()),
+        );
+        client.serve(transport).await.expect("an MCP session")
+    }
+}
+
+fn call(tool: &str, args: serde_json::Value) -> CallToolRequestParams {
+    let p = CallToolRequestParams::new(tool.to_string());
+    match args {
+        serde_json::Value::Object(m) => p.with_arguments(m),
+        _ => p,
+    }
 }
 
 async fn start(name: &str) -> Server {
@@ -70,7 +89,7 @@ async fn start(name: &str) -> Server {
         url,
         addr,
         token,
-        _home: home,
+        home,
     }
 }
 
@@ -141,10 +160,7 @@ async fn requests_without_the_token_or_from_elsewhere_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_with_the_token_can_work() {
     let s = start("session").await;
-    let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(s.url.clone()).auth_header(s.token.clone()),
-    );
-    let client = TestClient.serve(transport).await.expect("an MCP session");
+    let client = s.connect(TestClient).await;
     let tools = client.list_all_tools().await.unwrap();
     assert_eq!(tools.len(), 18);
     let status = client
@@ -158,4 +174,73 @@ async fn an_agent_with_the_token_can_work() {
         .to_string();
     assert!(text.contains("Stopped: no"), "{text}");
     let _ = client.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_on_one_server_are_told_apart() {
+    let s = start("two").await;
+    let a = s.connect(Named("agent-a")).await;
+    let b = s.connect(Named("agent-b")).await;
+    // Interleaved, and at the same time, so that a name set by one call
+    // could leak into the other's record if the caller were not per call.
+    for _ in 0..3 {
+        let (ra, rb) = tokio::join!(
+            a.call_tool(call("windows", serde_json::json!({}))),
+            b.call_tool(call("status", serde_json::json!({}))),
+        );
+        assert_eq!(ra.unwrap().is_error, Some(false));
+        assert_eq!(rb.unwrap().is_error, Some(false));
+    }
+    let records = call_records(&s.home.0);
+    assert_eq!(records.len(), 6, "{records:#?}");
+    let conn = |name: &str| -> Vec<u64> {
+        records
+            .iter()
+            .filter(|r| r["client"] == name)
+            .map(|r| r["connection"].as_u64().unwrap())
+            .collect()
+    };
+    let (ca, cb) = (conn("agent-a"), conn("agent-b"));
+    assert_eq!((ca.len(), cb.len()), (3, 3), "{records:#?}");
+    assert!(ca.iter().all(|c| *c == ca[0]), "{ca:?}");
+    assert!(cb.iter().all(|c| *c == cb[0]), "{cb:?}");
+    assert_ne!(ca[0], cb[0], "each agent is its own connection");
+    for r in &records {
+        let expected = if r["client"] == "agent-a" {
+            "windows"
+        } else {
+            "status"
+        };
+        assert_eq!(r["tool"], expected, "{r}");
+    }
+    let _ = a.cancel().await;
+    let _ = b.cancel().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_leaves_does_not_keep_the_engine_busy() {
+    let s = start("leave").await;
+    let a = s.connect(Named("agent-a")).await;
+    let b = s.connect(Named("agent-b")).await;
+    let peer = a.peer().clone();
+    let pending = tokio::spawn(async move {
+        peer.call_tool(call("wait", serde_json::json!({"seconds": 20})))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let t = Instant::now();
+    let _ = a.cancel().await;
+    // B's call waits for its turn behind A's: it must not wait 20 s.
+    let status = tokio::time::timeout(
+        Duration::from_secs(15),
+        b.call_tool(call("status", serde_json::json!({}))),
+    )
+    .await
+    .expect("the engine was freed")
+    .unwrap();
+    eprintln!("status answered {:?} after A left", t.elapsed());
+    assert_eq!(status.is_error, Some(false));
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    pending.abort();
+    let _ = b.cancel().await;
 }

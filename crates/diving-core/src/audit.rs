@@ -83,6 +83,9 @@ pub struct Record {
     pub seq: u64,
     pub session: String,
     pub client: String,
+    /// Which agent connection made the call: 1 for the first agent to
+    /// connect to this Diving process, 2 for the next, and so on.
+    pub connection: u64,
     pub tool: String,
     pub args: Value,
     /// allow, confirmed, declined, denied, dry_run, or none for observations.
@@ -323,6 +326,7 @@ mod tests {
             seq: log.next_seq(),
             session: "s1".into(),
             client: log.client(),
+            connection: 1,
             tool: "click".into(),
             args: serde_json::json!({"ref": "e3"}),
             decision: "allow".into(),

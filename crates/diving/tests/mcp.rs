@@ -6,7 +6,7 @@ mod common;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use common::{Home, TestClient};
+use common::{Home, TestClient, call_records};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -130,6 +130,41 @@ async fn a_cancelled_call_ends_and_frees_the_engine() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_call_cancelled_in_the_queue_is_logged_and_never_runs() {
+    let home = Home::new("queue");
+    let (client, mut child) = start(&home).await;
+    let peer = client.peer().clone();
+    // The wait holds the engine; the click queues behind it.
+    let first =
+        tokio::spawn(async move { peer.call_tool(call("wait", json!({"seconds": 1.5}))).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let queued = tokio::time::timeout(
+        Duration::from_millis(300),
+        client.call_tool(call("click", json!({"x": 10, "y": 10, "space": "screen"}))),
+    )
+    .await;
+    assert!(queued.is_err(), "the click should still have been waiting");
+    first.await.unwrap().unwrap();
+    // Queued after the cancelled click, so it answers once the click's turn
+    // has passed.
+    client.call_tool(call("status", json!({}))).await.unwrap();
+    client.cancel().await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+    let seen: Vec<(String, String)> = call_records(&home.0)
+        .iter()
+        .map(|r| {
+            (
+                r["tool"].as_str().unwrap().to_string(),
+                r["outcome"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected = [("wait", "ok"), ("click", "cancelled"), ("status", "ok")]
+        .map(|(t, o)| (t.to_string(), o.to_string()));
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_audit_log_records_each_call_and_the_client() {
     let home = Home::new("audit");
     let (client, mut child) = start(&home).await;
@@ -160,6 +195,7 @@ async fn the_audit_log_records_each_call_and_the_client() {
     assert_eq!(tools, ["status", "windows"], "{lines:#?}");
     for c in calls {
         assert_eq!(c["client"], "diving-test", "{c}");
+        assert_eq!(c["connection"], 1, "{c}");
     }
 }
 

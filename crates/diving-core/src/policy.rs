@@ -4,7 +4,7 @@
 
 use crate::config::{Config, Profile};
 use crate::keys::{self, Combo};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// What an action does, at the granularity the policy cares about.
@@ -267,9 +267,33 @@ pub fn risky_phrase<'a>(name: &str, phrases: &'a [String]) -> Option<&'a str> {
 pub struct Policy {
     config: Config,
     confirm_keys: Vec<Combo>,
-    grants: HashSet<String>,
     recent: VecDeque<Instant>,
     own_pid: u32,
+}
+
+/// The user's "allow for this session" answers, per agent connection: a
+/// grant lets the same action skip its confirmation for the same connection
+/// only, and all of a connection's grants end when it does.
+#[derive(Debug, Default)]
+pub struct Grants(HashMap<u64, HashSet<String>>);
+
+impl Grants {
+    pub fn allows(&self, connection: u64, intent: &Intent) -> bool {
+        self.0
+            .get(&connection)
+            .is_some_and(|g| g.contains(&intent.grant_key()))
+    }
+
+    pub fn grant(&mut self, connection: u64, intent: &Intent) {
+        self.0
+            .entry(connection)
+            .or_default()
+            .insert(intent.grant_key());
+    }
+
+    pub fn end(&mut self, connection: u64) {
+        self.0.remove(&connection);
+    }
 }
 
 impl Policy {
@@ -283,7 +307,6 @@ impl Policy {
         Policy {
             config,
             confirm_keys,
-            grants: HashSet::new(),
             recent: VecDeque::new(),
             own_pid,
         }
@@ -422,9 +445,7 @@ impl Policy {
         match cfg.policy.profile {
             Profile::Autonomous => Decision::Allow,
             Profile::Strict => {
-                if self.grants.contains(&intent.grant_key()) {
-                    Decision::Allow
-                } else if reasons.is_empty() {
+                if reasons.is_empty() {
                     Decision::Confirm(vec![
                         "every action needs confirmation in the \"strict\" profile".into(),
                     ])
@@ -433,7 +454,7 @@ impl Policy {
                 }
             }
             Profile::Assist | Profile::Observe => {
-                if reasons.is_empty() || self.grants.contains(&intent.grant_key()) {
+                if reasons.is_empty() {
                     Decision::Allow
                 } else {
                     Decision::Confirm(reasons)
@@ -507,11 +528,6 @@ impl Policy {
             r.push("the clipboard may hold passwords or other private text".into());
         }
         r
-    }
-
-    /// Remember an "allow for this session" answer.
-    pub fn grant(&mut self, intent: &Intent) {
-        self.grants.insert(intent.grant_key());
     }
 
     /// Count an action against the per-minute limit.
@@ -617,17 +633,20 @@ mod tests {
     }
 
     #[test]
-    fn session_grants_skip_repeat_confirmations() {
-        let mut p = policy(Profile::Assist);
+    fn grants_belong_to_one_connection_and_end_with_it() {
+        let p = policy(Profile::Assist);
         let i = click("button", "Delete", "explorer.exe");
         assert!(matches!(p.evaluate(&i), Decision::Confirm(_)));
-        p.grant(&i);
-        assert_eq!(p.evaluate(&i), Decision::Allow);
+        let mut g = Grants::default();
+        assert!(!g.allows(1, &i));
+        g.grant(1, &i);
+        assert!(g.allows(1, &i));
         // A different element is a different grant.
-        assert!(matches!(
-            p.evaluate(&click("button", "Delete all", "explorer.exe")),
-            Decision::Confirm(_)
-        ));
+        assert!(!g.allows(1, &click("button", "Delete all", "explorer.exe")));
+        // Another agent's connection does not inherit it.
+        assert!(!g.allows(2, &i));
+        g.end(1);
+        assert!(!g.allows(1, &i));
     }
 
     #[test]

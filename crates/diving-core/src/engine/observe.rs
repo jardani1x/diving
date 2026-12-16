@@ -559,7 +559,7 @@ impl Engine {
             let l = self.window_label(st, &w);
             let _ = write!(t, "\nForeground: {l}");
         }
-        let _ = write!(t, "\nClient: {}", st.client);
+        let _ = write!(t, "\nClient: {}", st.caller.name);
         if self.audit.is_enabled() {
             let _ = write!(t, "\nAudit log: {}", self.audit.path().display());
         }

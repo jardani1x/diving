@@ -57,4 +57,7 @@ jobs:
         run: cargo test --workspace --locked
       - name: Desktop end-to-end tests
         timeout-minutes: 15
-        run: cargo test -p diving-windows --test e2e --locked -- --ignored --test-threads=1 --nocapture
+        run: |
+          cargo test -p diving-windows --test e2e --locked -- --ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p diving --test desktop --locked -- --ignored --test-threads=1 --nocapture

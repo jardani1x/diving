@@ -1,6 +1,7 @@
 //! The engine turns tool calls into policy-checked, logged, interruptible
-//! steps on a [`Platform`]. One engine serves one agent connection; calls are
-//! handled one at a time.
+//! steps on a [`Platform`]. One engine serves every agent connection of a
+//! Diving process; calls are handled one at a time, each on behalf of its
+//! [`Caller`].
 
 mod act;
 mod observe;
@@ -18,7 +19,7 @@ use crate::platform::{
     Activity, ConfirmAnswer, ConfirmRequest, DesktopState, InputEvent, Platform, TreeRequest,
     WindowId, WindowInfo,
 };
-use crate::policy::{AppFacts, Decision, ElementFacts, Intent, Policy};
+use crate::policy::{AppFacts, Decision, ElementFacts, Grants, Intent, Policy};
 use crate::refs::{RefTable, is_ref};
 use crate::safety::{Held, SafetyState};
 use crate::tools::{self, Call, Space, TargetArg};
@@ -111,7 +112,7 @@ pub(crate) struct State {
     pub last_map: Option<ImageMap>,
     pub held: Held,
     pub frameworks: HashMap<u32, Framework>,
-    pub client: String,
+    pub caller: Caller,
     /// The running call's cancellation, if its caller can cancel it.
     pub cancel: Option<CancelToken>,
 }
@@ -147,6 +148,56 @@ pub struct Engine {
     safety: Arc<SafetyState>,
     audit: AuditLog,
     state: Mutex<State>,
+    /// Kept apart from `state` so that ending a connection never waits for
+    /// a running call.
+    grants: Mutex<Grants>,
+}
+
+/// Who makes a call: the agent's name as its client reports it (shown when
+/// asking the user, in the indicator and in the log) and its connection to
+/// this Diving process. "Allow for this session" answers belong to the
+/// connection: another agent never inherits them, and they end with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caller {
+    pub name: String,
+    pub connection: u64,
+}
+
+impl Caller {
+    /// `name` comes from the agent and is not trusted: control and
+    /// direction-changing characters are replaced (they could fake lines or
+    /// reorder text where the name is shown), and it is cut to 60 characters.
+    pub fn new(name: &str, connection: u64) -> Caller {
+        let cleaned: String = name
+            .chars()
+            .map(|c| {
+                if c.is_control() || is_bidi_control(c) {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let name: String = cleaned
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(60)
+            .collect();
+        Caller {
+            name: if name.is_empty() {
+                "agent".into()
+            } else {
+                name
+            },
+            connection,
+        }
+    }
+}
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 pub(crate) fn app_facts(w: &WindowInfo) -> AppFacts {
@@ -223,9 +274,10 @@ impl Engine {
                 last_map: None,
                 held: Held::default(),
                 frameworks: HashMap::new(),
-                client: "agent".into(),
+                caller: Caller::new("agent", 0),
                 cancel: None,
             }),
+            grants: Mutex::new(Grants::default()),
         }
     }
 
@@ -233,16 +285,26 @@ impl Engine {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The connected agent's name, for confirmations, the indicator and logs.
+    /// The name of the one agent that [`Engine::call`] and
+    /// [`Engine::call_with`] act for. Servers with several connections pass
+    /// a [`Caller`] to [`Engine::call_as`] instead.
     pub fn set_client(&self, name: &str) {
-        let n: String = name.trim().chars().take(60).collect();
-        let n = if n.is_empty() { "agent".to_string() } else { n };
-        self.audit.set_client(&n);
-        self.lock().client = n;
+        let mut st = self.lock();
+        st.caller = Caller::new(name, st.caller.connection);
+        self.audit.set_client(&st.caller.name);
     }
 
     pub fn client(&self) -> String {
-        self.lock().client.clone()
+        self.lock().caller.name.clone()
+    }
+
+    /// Forget a connection's "allow for this session" answers: the agent
+    /// disconnected. Does not wait for a running call.
+    pub fn end_connection(&self, connection: u64) {
+        self.grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .end(connection);
     }
 
     pub fn config(&self) -> Config {
@@ -269,8 +331,33 @@ impl Engine {
     /// the emergency stop.
     pub fn call_with(&self, tool: &str, args: Value, cancel: &CancelToken) -> ToolOutput {
         let mut st = self.lock();
+        self.locked_call(&mut st, tool, args, cancel)
+    }
+
+    /// Like [`Engine::call_with`], for `caller`. The caller is set under the
+    /// same lock as the call, so each call is asked about, shown and logged
+    /// under its own agent even when several agents call at once.
+    pub fn call_as(
+        &self,
+        caller: &Caller,
+        tool: &str,
+        args: Value,
+        cancel: &CancelToken,
+    ) -> ToolOutput {
+        let mut st = self.lock();
+        st.caller = caller.clone();
+        self.locked_call(&mut st, tool, args, cancel)
+    }
+
+    fn locked_call(
+        &self,
+        st: &mut State,
+        tool: &str,
+        args: Value,
+        cancel: &CancelToken,
+    ) -> ToolOutput {
         st.cancel = Some(cancel.clone());
-        let out = self.audited(&mut st, tool, args, 0);
+        let out = self.audited(st, tool, args, 0);
         st.cancel = None;
         out
     }
@@ -288,6 +375,13 @@ impl Engine {
             );
         }
         None
+    }
+
+    fn granted(&self, connection: u64, intent: &Intent) -> bool {
+        self.grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .allows(connection, intent)
     }
 
     fn audited(&self, st: &mut State, tool: &str, args: Value, depth: u8) -> ToolOutput {
@@ -315,7 +409,8 @@ impl Engine {
             ts: audit::rfc3339(SystemTime::now()),
             seq: self.audit.next_seq(),
             session: self.audit.session().to_string(),
-            client: st.client.clone(),
+            client: st.caller.name.clone(),
+            connection: st.caller.connection,
             tool: tool.to_string(),
             args: logged,
             decision: cx.decision.unwrap_or("none").to_string(),
@@ -760,7 +855,11 @@ impl Engine {
             ));
         }
         let dry = st.cfg().policy.dry_run;
-        match st.policy.evaluate(intent) {
+        let decision = match st.policy.evaluate(intent) {
+            Decision::Confirm(_) if self.granted(st.caller.connection, intent) => Decision::Allow,
+            d => d,
+        };
+        match decision {
             Decision::Deny(reason) => {
                 cx.decision = Some("denied");
                 cx.reasons = vec![reason.clone()];
@@ -778,7 +877,7 @@ impl Engine {
                 }
                 let timeout = Duration::from_secs(st.cfg().policy.confirm_timeout_secs);
                 let answer = self.platform.confirm(&ConfirmRequest {
-                    client: st.client.clone(),
+                    client: st.caller.name.clone(),
                     action: intent.describe(),
                     reasons,
                     timeout,
@@ -795,7 +894,10 @@ impl Engine {
                 match answer {
                     ConfirmAnswer::Allow => cx.decision = Some("confirmed"),
                     ConfirmAnswer::AllowForSession => {
-                        st.policy.grant(intent);
+                        self.grants
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .grant(st.caller.connection, intent);
                         cx.decision = Some("confirmed");
                     }
                     ConfirmAnswer::Deny => {
@@ -841,7 +943,7 @@ impl Engine {
     /// Show the action on the indicator and outline the target first.
     pub(crate) fn announce(&self, st: &State, action: &str, target: Option<Rect>) {
         self.platform.show_activity(&Activity::Acting {
-            client: st.client.clone(),
+            client: st.caller.name.clone(),
             action: action.to_string(),
             target,
         });
@@ -897,7 +999,7 @@ impl Engine {
                 }
             }
         }
-        self.platform.acquire_actor(&st.client)?;
+        self.platform.acquire_actor(&st.caller.name)?;
         Ok(self.safety.user_input_count())
     }
 

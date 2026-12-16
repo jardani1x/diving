@@ -285,6 +285,82 @@ fn risky_clicks_ask_and_respect_the_answer() {
 }
 
 #[test]
+fn allow_for_session_belongs_to_one_connection_and_ends_with_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "conn", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake.clone(), safety, Config::default(), log);
+    let (a, b) = (Caller::new("Agent A", 1), Caller::new("Agent B", 2));
+    let never = CancelToken::new();
+    let call = |c: &Caller, tool: &str, args: Value| engine.call_as(c, tool, args, &never);
+    let found = call(&a, "find", json!({"name": "send", "all_windows": true}));
+    let r = ref_of(&found.text, "Send");
+    let asked = || fake.desk().confirms.len();
+    let answer = |x: ConfirmAnswer| fake.desk().answers.push_back(x);
+
+    answer(ConfirmAnswer::AllowForSession);
+    assert!(!call(&a, "click", json!({"ref": r})).is_error);
+    assert!(!call(&a, "click", json!({"ref": r})).is_error);
+    assert_eq!(asked(), 1, "A was asked once");
+    // B does not inherit A's answer: it is asked, and its "deny" holds.
+    answer(ConfirmAnswer::Deny);
+    let out = call(&b, "click", json!({"ref": r}));
+    assert!(
+        out.is_error && out.text.contains("declined"),
+        "{}",
+        out.text
+    );
+    assert_eq!(asked(), 2);
+    let names: Vec<String> = fake
+        .desk()
+        .confirms
+        .iter()
+        .map(|c| c.client.clone())
+        .collect();
+    assert_eq!(names, ["Agent A", "Agent B"]);
+    // Once A disconnects, its grant is gone.
+    engine.end_connection(1);
+    answer(ConfirmAnswer::Deny);
+    assert!(call(&a, "click", json!({"ref": r})).is_error);
+    assert_eq!(asked(), 3);
+
+    // Every record names the agent and the connection that made the call.
+    let log = std::fs::read_to_string(&path).unwrap();
+    let who: Vec<(String, u64)> = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|v| v["tool"].is_string())
+        .map(|v| {
+            (
+                v["client"].as_str().unwrap().to_string(),
+                v["connection"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let (ra, rb) = (("Agent A".to_string(), 1), ("Agent B".to_string(), 2));
+    assert_eq!(
+        who,
+        [ra.clone(), ra.clone(), ra.clone(), rb, ra],
+        "find, click, click (A), click (B), click (A)"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn caller_names_cannot_fake_lines_or_reorder_text() {
+    let c = Caller::new("  evil\nStopped: no\u{202e}txt.exe\t ", 3);
+    assert_eq!(c.name, "evil Stopped: no txt.exe");
+    assert_eq!(c.connection, 3);
+    assert_eq!(Caller::new(" \n ", 1).name, "agent");
+    assert_eq!(Caller::new(&"x".repeat(100), 1).name.chars().count(), 60);
+}
+
+#[test]
 fn deny_list_holds_for_coordinates_too() {
     let t = setup();
     t.ok("screenshot", json!({"display": 1}));

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use base64::Engine as _;
-use diving_core::{AGENT_GUIDE, CancelToken, Engine, ToolOutput, tools};
+use diving_core::{AGENT_GUIDE, Caller, CancelToken, Engine, ToolOutput, tools};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeResult, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
@@ -21,67 +21,131 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
 use tokio::io::{AsyncRead, ReadBuf};
+use tokio::sync::Semaphore;
 
-/// One MCP server over a shared engine. Cheap to clone: the HTTP transport
-/// makes one per session or request, and all of them share the engine.
-#[derive(Clone)]
-pub struct DivingServer {
+/// What every agent connection of this process shares: the engine and the
+/// calls in progress.
+pub struct Hub {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
     engine: Arc<Engine>,
-    tools: Arc<Vec<Tool>>,
-    /// The client name last passed to the engine, so that the engine (whose
-    /// lock a running call holds) is only told about changes.
-    client: Arc<Mutex<String>>,
+    tools: Vec<Tool>,
+    /// One engine call at a time (the engine is serial). Calls that wait for
+    /// their turn wait here, as futures, not as blocked threads.
+    turn: Arc<Semaphore>,
     inflight: Arc<AtomicUsize>,
-    calls: Arc<Calls>,
+    next_connection: AtomicU64,
+    next_call: AtomicU64,
+    open: Mutex<HashMap<u64, Open>>,
 }
 
-/// The cancel tokens of the calls whose requests are still open.
-#[derive(Default)]
-struct Calls {
-    next: AtomicU64,
-    open: Mutex<HashMap<u64, CancelToken>>,
+/// A call whose request is still open.
+struct Open {
+    connection: u64,
+    /// The HTTP session (`Mcp-Session-Id`) the request came in, if any.
+    session: Option<String>,
+    token: CancelToken,
 }
 
-impl DivingServer {
-    pub fn new(engine: Arc<Engine>) -> DivingServer {
-        DivingServer {
-            engine,
-            tools: Arc::new(tool_list()),
-            client: Arc::new(Mutex::new(String::new())),
-            inflight: Arc::new(AtomicUsize::new(0)),
-            calls: Arc::new(Calls::default()),
+impl Shared {
+    fn cancel_where(&self, which: impl Fn(&Open) -> bool) {
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        for call in open.values() {
+            if which(call) {
+                call.token.cancel();
+            }
+        }
+    }
+}
+
+impl Hub {
+    pub fn new(engine: Arc<Engine>) -> Hub {
+        Hub {
+            shared: Arc::new(Shared {
+                engine,
+                tools: tool_list(),
+                turn: Arc::new(Semaphore::new(1)),
+                inflight: Arc::new(AtomicUsize::new(0)),
+                next_connection: AtomicU64::new(1),
+                next_call: AtomicU64::new(1),
+                open: Mutex::new(HashMap::new()),
+            }),
         }
     }
 
-    /// Cancel every open call, e.g. because the client went away: rmcp lets
-    /// running handlers finish for up to 5 s, and Diving must not keep
-    /// acting for an agent that is gone.
-    pub fn cancel_all(&self) {
-        let open = self.calls.open.lock().unwrap_or_else(|e| e.into_inner());
-        for token in open.values() {
-            token.cancel();
+    /// The MCP server for a new agent connection. When the last clone of it
+    /// is dropped (the agent disconnected, or its HTTP session ended), its
+    /// open calls are cancelled and its "allow for this session" answers end.
+    pub fn connect(&self) -> DivingServer {
+        let id = self.shared.next_connection.fetch_add(1, Ordering::SeqCst);
+        DivingServer {
+            connection: Arc::new(Connection {
+                id,
+                shared: self.shared.clone(),
+            }),
         }
+    }
+
+    /// Cancel every open call, e.g. because the server is shutting down:
+    /// Diving must not keep acting for agents that are gone.
+    pub fn cancel_all(&self) {
+        self.shared.cancel_where(|_| true);
+    }
+
+    /// Cancel the calls of an HTTP session that its client is ending
+    /// (`DELETE`): rmcp would let them run on for up to 5 s.
+    pub fn cancel_session(&self, session: &str) {
+        self.shared
+            .cancel_where(|c| c.session.as_deref() == Some(session));
     }
 
     /// Tool calls still running (their threads cannot be aborted; a stop or
     /// a cancel makes them end at the next check).
     pub fn inflight(&self) -> Arc<AtomicUsize> {
-        self.inflight.clone()
+        self.shared.inflight.clone()
+    }
+}
+
+/// One agent connection: an stdio session, or an HTTP session.
+struct Connection {
+    id: u64,
+    shared: Arc<Shared>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let id = self.id;
+        self.shared.cancel_where(|c| c.connection == id);
+        self.shared.engine.end_connection(id);
+    }
+}
+
+/// The MCP server of one agent connection. Clones share the connection.
+#[derive(Clone)]
+pub struct DivingServer {
+    connection: Arc<Connection>,
+}
+
+impl DivingServer {
+    /// Cancel this connection's open calls (its input ended).
+    pub fn cancel_calls(&self) {
+        let id = self.connection.id;
+        self.connection.shared.cancel_where(|c| c.connection == id);
     }
 
-    /// The name to show for the client, if it changed since the last call.
-    fn client_change(&self, context: &RequestContext<RoleServer>) -> Option<String> {
-        let info = context.client_info()?;
-        let name = info
-            .title
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or(info.name);
-        let mut last = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        if *last == name {
-            return None;
-        }
-        last.clone_from(&name);
-        Some(name)
+    /// Who is calling, from the client's self-description.
+    fn caller(&self, context: &RequestContext<RoleServer>) -> Caller {
+        let name = context
+            .client_info()
+            .map(|info| {
+                info.title
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or(info.name)
+            })
+            .unwrap_or_default();
+        Caller::new(&name, self.connection.id)
     }
 }
 
@@ -106,6 +170,13 @@ pub fn tool_list() -> Vec<Tool> {
         .collect()
 }
 
+/// The `Mcp-Session-Id` of a request that came over HTTP.
+fn http_session(context: &RequestContext<RoleServer>) -> Option<String> {
+    let parts = context.extensions.get::<axum::http::request::Parts>()?;
+    let id = parts.headers.get("mcp-session-id")?.to_str().ok()?;
+    Some(id.to_string())
+}
+
 /// A tool output as an MCP result: the text, then the image if there is one.
 pub fn to_result(out: ToolOutput) -> CallToolResult {
     let mut content = vec![ContentBlock::text(out.text)];
@@ -124,22 +195,29 @@ pub fn to_result(out: ToolOutput) -> CallToolResult {
 /// request went away: the client cancelled it, the connection closed, or the
 /// server is shutting down. Cancelling a finished call does nothing.
 struct OpenCall {
-    calls: Arc<Calls>,
+    shared: Arc<Shared>,
     id: u64,
     token: CancelToken,
 }
 
 impl OpenCall {
-    fn open(calls: &Arc<Calls>) -> OpenCall {
-        let id = calls.next.fetch_add(1, Ordering::SeqCst);
+    fn open(shared: &Arc<Shared>, connection: u64, session: Option<String>) -> OpenCall {
+        let id = shared.next_call.fetch_add(1, Ordering::SeqCst);
         let token = CancelToken::new();
-        calls
+        shared
             .open
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(id, token.clone());
+            .insert(
+                id,
+                Open {
+                    connection,
+                    session,
+                    token: token.clone(),
+                },
+            );
         OpenCall {
-            calls: calls.clone(),
+            shared: shared.clone(),
             id,
             token,
         }
@@ -149,7 +227,7 @@ impl OpenCall {
 impl Drop for OpenCall {
     fn drop(&mut self) {
         self.token.cancel();
-        self.calls
+        self.shared
             .open
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -187,7 +265,9 @@ impl ServerHandler for DivingServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone()))
+        Ok(ListToolsResult::with_all_items(
+            self.connection.shared.tools.clone(),
+        ))
     }
 
     async fn call_tool(
@@ -195,19 +275,33 @@ impl ServerHandler for DivingServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let shared = &self.connection.shared;
         let name = request.name.to_string();
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let client = self.client_change(&context);
-        let call = OpenCall::open(&self.calls);
-        let token = call.token.clone();
-        let engine = self.engine.clone();
-        let running = Inflight::start(&self.inflight);
-        let mut task = tokio::task::spawn_blocking(move || {
-            let _running = running;
-            if let Some(c) = client {
-                engine.set_client(&c);
+        let caller = self.caller(&context);
+        let call = OpenCall::open(shared, caller.connection, http_session(&context));
+        // Wait for the engine's turn without holding a thread. A call
+        // cancelled while it waits keeps its place: the engine then logs it as
+        // cancelled without running it (every call is audited).
+        let wait = shared.turn.clone().acquire_owned();
+        tokio::pin!(wait);
+        let turn = tokio::select! {
+            t = &mut wait => t,
+            _ = context.ct.cancelled() => {
+                call.token.cancel();
+                wait.await
             }
-            engine.call_with(&name, args, &token)
+        };
+        let turn = turn.map_err(|_| ErrorData::internal_error("Diving is shutting down", None))?;
+        let token = call.token.clone();
+        let engine = shared.engine.clone();
+        let running = Inflight::start(&shared.inflight);
+        let mut task = tokio::task::spawn_blocking(move || {
+            // The turn ends when the engine call does, not when the request
+            // goes away: the next call must not start while this one runs.
+            let _turn = turn;
+            let _running = running;
+            engine.call_as(&caller, &name, args, &token)
         });
         let joined = tokio::select! {
             r = &mut task => r,

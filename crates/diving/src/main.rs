@@ -1,5 +1,9 @@
 //! `diving`: lets AI agents see and operate the Windows desktop, safely.
 
+// In `diving mcp`, stdout carries the MCP protocol: only the terminal
+// commands in `control` print to it.
+#![deny(clippy::print_stdout)]
+
 mod control;
 mod http;
 mod mcp;
@@ -12,7 +16,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 
-use crate::mcp::DivingServer;
+use crate::mcp::Hub;
 use crate::setup::ServeOpts;
 
 #[derive(Parser)]
@@ -74,8 +78,9 @@ fn run_mcp(opts: &ServeOpts) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let server = DivingServer::new(setup.engine.clone());
-    let inflight = server.inflight();
+    let hub = Hub::new(setup.engine.clone());
+    let inflight = hub.inflight();
+    let server = hub.connect();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -90,7 +95,7 @@ fn run_mcp(opts: &ServeOpts) -> ExitCode {
     let code = runtime.block_on(async move {
         let (stdin, stdout) = rmcp::transport::io::stdio_pipes();
         let watcher = server.clone();
-        let stdin = mcp::WatchEnd::new(stdin, move || watcher.cancel_all());
+        let stdin = mcp::WatchEnd::new(stdin, move || watcher.cancel_calls());
         let running = match server.serve((stdin, stdout)).await {
             Ok(r) => r,
             // The client went away before saying anything: nothing to do.

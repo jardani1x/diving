@@ -4,6 +4,8 @@
 //! physical click on Diving's own prompt (docs/HANDOFF.md, invariant 12), so
 //! an agent that can run commands cannot undo the user's stop.
 
+#![allow(clippy::print_stdout)]
+
 use std::process::ExitCode;
 
 #[cfg(windows)]
