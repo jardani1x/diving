@@ -55,3 +55,6 @@ jobs:
           Write-Output "::notice title=diving-probe::$out"
       - name: Tests (Windows)
         run: cargo test --workspace --locked
+      - name: Desktop end-to-end tests
+        timeout-minutes: 15
+        run: cargo test -p diving-windows --test e2e --locked -- --ignored --test-threads=1 --nocapture

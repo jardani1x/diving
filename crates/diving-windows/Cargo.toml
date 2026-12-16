@@ -22,3 +22,14 @@ windows.workspace = true
 [[bin]]
 name = "diving-probe"
 path = "src/bin/probe.rs"
+
+# A small Win32 form and helper modes for the end-to-end tests
+# (tests/e2e.rs). Not installed with Diving.
+[[bin]]
+name = "diving-fixture"
+path = "src/bin/fixture.rs"
+
+# Drives the real desktop; ignored unless run with --ignored (see the file).
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"

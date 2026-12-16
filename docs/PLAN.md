@@ -190,6 +190,8 @@ on it.
   hooks, hotkey, stop event, lease, OCR, clipboard, launch. Exit: end-to-end
   tests on the CI runner against a fixture app (type, click, toggle, read
   back, password never read, stop via Esc Esc, agent's own Esc ignored).
+  *In progress: all backends written and cross-checked; the fixture
+  (`diving-fixture`) and `tests/e2e.rs` run on the Windows CI job.*
 - [ ] **Phase 3: MCP.** rmcp server over stdio and Streamable HTTP with
   token/Origin checks. Exit: protocol tests with an rmcp client on Linux
   (FakePlatform) and a stdio session against the real platform on CI.
