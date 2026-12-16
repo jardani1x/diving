@@ -19,4 +19,4 @@ pub mod safety;
 pub mod tools;
 pub mod tree;
 
-pub use engine::{AGENT_GUIDE, EncodedImage, Engine, ToolOutput};
+pub use engine::{AGENT_GUIDE, CancelToken, EncodedImage, Engine, ToolOutput};

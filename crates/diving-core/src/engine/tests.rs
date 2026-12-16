@@ -521,6 +521,68 @@ fn emergency_stop_interrupts_and_releases_everything() {
 }
 
 #[test]
+fn a_cancelled_call_stops_between_events_and_releases_keys() {
+    let t = setup();
+    let cancel = CancelToken::new();
+    let (c, n) = (
+        cancel.clone(),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    );
+    t.fake.desk().on_input = Some(Arc::new(move |ev, _| {
+        if matches!(ev, InputEvent::Unicode { down: true, .. })
+            && n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 4
+        {
+            c.cancel();
+        }
+    }));
+    let out = t
+        .engine
+        .call_with("type", json!({"text": "hello world"}), &cancel);
+    assert!(
+        out.is_error && out.text.starts_with("cancelled"),
+        "{}",
+        out.text
+    );
+    assert_eq!(t.fake.desk().typed_text(), "hello");
+
+    // A chord cancelled half-way lets go of its modifier.
+    let cancel = CancelToken::new();
+    let c = cancel.clone();
+    t.fake.desk().on_input = Some(Arc::new(move |ev, _| {
+        if *ev
+            == (InputEvent::Key {
+                vk: crate::keys::vk::CONTROL,
+                down: true,
+            })
+        {
+            c.cancel();
+        }
+    }));
+    let out = t
+        .engine
+        .call_with("key", json!({"keys": "ctrl+a"}), &cancel);
+    assert!(out.text.starts_with("cancelled"), "{}", out.text);
+    assert_eq!(
+        t.events().last(),
+        Some(&InputEvent::Key {
+            vk: crate::keys::vk::CONTROL,
+            down: false
+        })
+    );
+
+    // Cancelling one call does not affect the next, and a call whose
+    // token is cancelled before it starts does nothing.
+    t.fake.desk().on_input = None;
+    t.ok("type", json!({"text": "!"}));
+    let early = CancelToken::new();
+    early.cancel();
+    let before = t.events().len();
+    let out = t.engine.call_with("type", json!({"text": "x"}), &early);
+    assert!(out.text.starts_with("cancelled"), "{}", out.text);
+    assert_eq!(t.events().len(), before);
+}
+
+#[test]
 fn stop_mid_chord_releases_held_modifiers() {
     let t = setup();
     t.fake.desk().on_input = Some(Arc::new(|ev, safety| {

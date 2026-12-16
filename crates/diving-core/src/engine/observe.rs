@@ -577,8 +577,8 @@ impl Engine {
             }
             let end = Duration::from_secs_f64(secs);
             while self.platform.now().duration_since(start) < end {
-                if self.safety.is_stopped() {
-                    return Err(super::stopped_error(&self.safety));
+                if let Some(e) = self.halted(st) {
+                    return Err(e);
                 }
                 let left = end.saturating_sub(self.platform.now().duration_since(start));
                 self.platform.sleep(left.min(Duration::from_millis(100)));
@@ -595,8 +595,8 @@ impl Engine {
         let mut baseline: Option<(Rect, Image)> = None;
         let mut previous: Option<Image> = None;
         loop {
-            if self.safety.is_stopped() {
-                return Err(super::stopped_error(&self.safety));
+            if let Some(e) = self.halted(st) {
+                return Err(e);
             }
             let elapsed = self.platform.now().duration_since(start);
             match until {

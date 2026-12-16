@@ -188,12 +188,20 @@ on it.
   *101 tests pass on Linux and on Windows (CI run 49800343422). Review fixes: a
   covered window is raised only after permission; typing facts fall back to
   the foreground window; an allow list also limits `launch`.*
-- [ ] **Phase 2: Windows platform.** Capture, UIA, input, windows/processes,
+- [x] **Phase 2: Windows platform.** Capture, UIA, input, windows/processes,
   hooks, hotkey, stop event, lease, OCR, clipboard, launch. Exit: end-to-end
   tests on the CI runner against a fixture app (type, click, toggle, read
   back, password never read, stop via Esc Esc, agent's own Esc ignored).
-  *In progress: all backends written and cross-checked; the fixture
-  (`diving-fixture`) and `tests/e2e.rs` run on the Windows CI job.*
+  *17 desktop tests pass against `diving-fixture` on the runner (CI run
+  49825251504): form filling with Unicode and emoji, password never returned and
+  masked in screenshots and OCR, UIA toggle/set_value/invoke, exact pointer
+  pixels across the screen, Esc Esc and Ctrl+Alt+End from another process,
+  the agent's own Esc ignored, key and wheel takeover, the cross-process
+  stop and actor lease, clipboard and paste, launch argument quoting,
+  window actions, scroll, drag, a covered window raised before a click, and
+  OCR. Review fixes: `replace` empties fields through the value pattern
+  (classic edit fields ignore Ctrl+A), and the safety section now matches
+  the hook re-arming the code does.*
 - [ ] **Phase 3: MCP.** rmcp server over stdio and Streamable HTTP with
   token/Origin checks. Exit: protocol tests with an rmcp client on Linux
   (FakePlatform) and a stdio session against the real platform on CI.

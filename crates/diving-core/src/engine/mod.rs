@@ -26,6 +26,7 @@ use crate::tree::{self, ElementHandle, ElementNode, Role};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -73,6 +74,24 @@ impl ToolOutput {
     }
 }
 
+/// Cancels the engine call it is passed to (see [`Engine::call_with`]).
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// What the engine remembers about an element ref.
 #[derive(Clone, Debug)]
 pub(crate) struct ElementRef {
@@ -93,6 +112,8 @@ pub(crate) struct State {
     pub held: Held,
     pub frameworks: HashMap<u32, Framework>,
     pub client: String,
+    /// The running call's cancellation, if its caller can cancel it.
+    pub cancel: Option<CancelToken>,
 }
 
 impl State {
@@ -203,6 +224,7 @@ impl Engine {
                 held: Held::default(),
                 frameworks: HashMap::new(),
                 client: "agent".into(),
+                cancel: None,
             }),
         }
     }
@@ -238,8 +260,34 @@ impl Engine {
     /// Run one tool call. Never panics on bad input: errors come back as
     /// outputs with `is_error` and a next step for the agent.
     pub fn call(&self, tool: &str, args: Value) -> ToolOutput {
+        self.call_with(tool, args, &CancelToken::new())
+    }
+
+    /// Like [`Engine::call`], ending early with a `cancelled` error once
+    /// `cancel` is triggered (the MCP client cancelled the request). Input
+    /// stops between events and held keys and buttons are released, as for
+    /// the emergency stop.
+    pub fn call_with(&self, tool: &str, args: Value, cancel: &CancelToken) -> ToolOutput {
         let mut st = self.lock();
-        self.audited(&mut st, tool, args, 0)
+        st.cancel = Some(cancel.clone());
+        let out = self.audited(&mut st, tool, args, 0);
+        st.cancel = None;
+        out
+    }
+
+    /// Whether the running call must end now: the user pressed the stop, or
+    /// the client cancelled the call.
+    pub(crate) fn halted(&self, st: &State) -> Option<ToolError> {
+        if self.safety.is_stopped() {
+            return Some(stopped_error(&self.safety));
+        }
+        if st.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
+            return Some(
+                ToolError::new(ErrorCode::Cancelled, "The client cancelled this call.")
+                    .with_recovery("Observe before acting again: part of it may have run."),
+            );
+        }
+        None
     }
 
     fn audited(&self, st: &mut State, tool: &str, args: Value, depth: u8) -> ToolOutput {
@@ -293,8 +341,8 @@ impl Engine {
         if let Call::Status(_) = call {
             return self.status(st);
         }
-        if self.safety.is_stopped() {
-            return Err(stopped_error(&self.safety));
+        if let Some(e) = self.halted(st) {
+            return Err(e);
         }
         match self.platform.desktop_state() {
             DesktopState::Normal => {}
@@ -841,8 +889,8 @@ impl Engine {
                             ));
                         }
                         self.platform.sleep(Duration::from_millis(100));
-                        if self.safety.is_stopped() {
-                            return Err(stopped_error(&self.safety));
+                        if let Some(e) = self.halted(st) {
+                            return Err(e);
                         }
                     }
                     _ => break,
@@ -854,9 +902,9 @@ impl Engine {
     }
 
     fn check_interrupt(&self, st: &mut State, baseline: u64) -> ToolResult<()> {
-        if self.safety.is_stopped() {
+        if let Some(e) = self.halted(st) {
             self.release_held(st);
-            return Err(stopped_error(&self.safety));
+            return Err(e);
         }
         if st.cfg().stop.pause_on_user_input && self.safety.user_input_count() != baseline {
             self.release_held(st);

@@ -883,8 +883,8 @@ impl Engine {
             let start = self.platform.now();
             let mut found = None;
             while self.platform.now().duration_since(start) < Duration::from_secs(10) {
-                if self.safety.is_stopped() {
-                    return Err(super::stopped_error(&self.safety));
+                if let Some(e) = self.halted(st) {
+                    return Err(e);
                 }
                 let wins = self.platform.windows()?;
                 let new: Vec<_> = wins.iter().filter(|w| !before.contains(&w.id)).collect();
