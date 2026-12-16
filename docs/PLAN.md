@@ -149,19 +149,25 @@ and a recovery step.
   and never read. Password field values are never read; their pixels are
   masked.
 - Confirmations are native dialogs owned by Diving. Agents cannot act on
-  Diving's own windows, and a dialog button only counts when the click or
-  key press was physical (not injected by any program). Default answer is
-  deny; unanswered dialogs time out as deny.
-- Emergency stop: Esc pressed twice (physical), a configurable hotkey
-  (default Ctrl+Alt+End), the tray menu, or the Stop button on the pill. A
+  Diving's own windows (in every Diving process; until Phase 4 only the
+  agent's own process is covered), and a dialog button only counts when
+  the click or key press was physical (not injected by any program).
+  Default answer is deny; unanswered dialogs time out as deny.
+- Emergency stop: Esc pressed twice (by the user or any program other than
+  Diving; stopping is always safe), a configurable hotkey (default
+  Ctrl+Alt+End), the tray menu, or the Stop button on the pill. A
   stop releases held keys and buttons, cancels in-flight calls and blocks
-  every Diving process until the user resumes. Injected input is refused
+  every Diving process until the user resumes. Only the user resumes:
+  every way to resume needs a physical click on Diving's own prompt, and no
+  text an agent sees names a way to resume. Injected input is refused
   while the input hooks are not running; Windows removes a hook silently
   when it once answers too slowly, so Diving checks before each input that
   its hooks still see its own events and re-installs them if not.
-- Takeover: physical mouse or keyboard input during an injected-input action
-  aborts it and pauses injected input until the user is idle; UIA pattern
-  actions keep working because they do not touch the user's input.
+- Takeover: a key press, mouse-button press or wheel scroll that is not
+  Diving's own (the user's, or another program's; plain mouse moves do not
+  count) during an injected-input action aborts it and
+  pauses injected input until the user is idle; UIA pattern actions keep
+  working because they do not touch the user's input.
 - MCP over HTTP is off by default; when on it binds to loopback only,
   requires a random bearer token (stored with a user-only DACL) and rejects
   foreign `Origin` headers.
@@ -169,6 +175,9 @@ and a recovery step.
   desktop (UAC, lock screen), Ctrl+Alt+Del.
 
 ## 6. Phases and exit criteria
+
+`docs/HANDOFF.md` breaks the open phases into verifiable steps and lists
+the rules and safety invariants for whoever continues the work.
 
 Load-bearing piece first: real-Windows verification is only possible on
 GitHub Actions `windows-latest` (no Windows machine is reachable from the

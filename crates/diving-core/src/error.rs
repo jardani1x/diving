@@ -88,8 +88,8 @@ impl ErrorCode {
                 "The user declined. Do not retry the same action; ask the user how to proceed."
             }
             ErrorCode::StoppedByUser => {
-                "The user stopped all agent activity. Stop working and wait for the user; they resume from \
-                 the Diving tray icon or with `diving resume`."
+                "The user stopped all agent activity. Stop working and tell the user what you were doing. \
+                 Only the user can resume; never try to resume yourself."
             }
             ErrorCode::UserActive => {
                 "The user is using the mouse or keyboard. Wait a few seconds and retry."

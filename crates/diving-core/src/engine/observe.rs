@@ -525,7 +525,7 @@ impl Engine {
             "\nStopped: {}",
             if self.safety.is_stopped() {
                 format!(
-                    "YES ({}). Only the user can resume, from the Diving tray icon or with `diving resume`.",
+                    "YES ({}). Only the user can resume; never try to resume yourself.",
                     self.safety.stop_reason()
                 )
             } else {

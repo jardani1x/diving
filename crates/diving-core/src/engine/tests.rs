@@ -521,6 +521,21 @@ fn emergency_stop_interrupts_and_releases_everything() {
 }
 
 #[test]
+fn agents_are_never_told_how_to_resume() {
+    // An agent that can run shell commands must not learn a way to undo the
+    // user's stop: every text it sees only says that the user resumes.
+    let t = setup();
+    t.safety.stop("Esc pressed twice");
+    let refused = t.err("observe", json!({}));
+    let status = t.ok("status", json!({})).text;
+    for text in [refused.as_str(), status.as_str(), AGENT_GUIDE] {
+        assert!(!text.contains("diving resume"), "{text}");
+    }
+    assert!(refused.contains("Only the user can resume"), "{refused}");
+    assert!(status.contains("Only the user can resume"), "{status}");
+}
+
+#[test]
 fn a_cancelled_call_stops_between_events_and_releases_keys() {
     let t = setup();
     let cancel = CancelToken::new();
