@@ -47,6 +47,8 @@ pub struct FakeDesktop {
     pub desktop_state: DesktopState,
     /// UTF-16 units typed (Enter adds '\n', Tab '\t').
     pub typed: Vec<u16>,
+    /// The first half of a surrogate pair being typed.
+    pending_high: Option<u16>,
     pub clock: Duration,
     pub next_handle: u64,
     pub next_pid: u32,
@@ -173,6 +175,7 @@ impl FakeDesktop {
             elevated: false,
             desktop_state: DesktopState::Normal,
             typed: vec![],
+            pending_high: None,
             clock: Duration::ZERO,
             next_handle: 1,
             next_pid: 1000,
@@ -235,6 +238,28 @@ impl FakeDesktop {
             }
         }
         None
+    }
+
+    /// A text field with a value shows what is typed into it (password
+    /// fields excepted: the fake never exposes theirs).
+    fn type_into_focused(&mut self, unit: u16) {
+        let c = if (0xD800..0xDC00).contains(&unit) {
+            self.pending_high = Some(unit);
+            return;
+        } else if let Some(hi) = self.pending_high.take() {
+            char::decode_utf16([hi, unit]).next().and_then(Result::ok)
+        } else {
+            char::from_u32(u32::from(unit))
+        };
+        let (Some(c), Some(h)) = (c, self.focused) else {
+            return;
+        };
+        if let Some(n) = self.node_mut(h)
+            && !n.state.password
+            && let Some(v) = n.value.as_mut()
+        {
+            v.push(c);
+        }
     }
 
     pub fn node_mut(&mut self, h: ElementHandle) -> Option<&mut ElementNode> {
@@ -621,7 +646,10 @@ impl Platform for FakePlatform {
                         }
                     }
                 }
-                InputEvent::Unicode { unit, down: true } => d.typed.push(unit),
+                InputEvent::Unicode { unit, down: true } => {
+                    d.typed.push(unit);
+                    d.type_into_focused(unit);
+                }
                 InputEvent::Key { vk, down: true } if vk == keys::vk::RETURN => {
                     d.typed.push(b'\n' as u16)
                 }

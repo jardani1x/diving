@@ -15,6 +15,9 @@
 //!   --signal-stop          signal the shared emergency stop
 //!   --hold-lease MS        take the actor lease, print "held", keep it MS ms
 
+// A GUI app: started from Explorer or `launch`, it opens no console window.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg(not(windows))]
 fn main() {
     eprintln!("diving-fixture runs on Windows only.");

@@ -487,8 +487,9 @@ fn escape_twice_from_another_process_stops_everything() {
     assert!(e.starts_with("stopped_by_user"), "{e}");
     let st = rig.ok("status", json!({}));
     assert!(st.text.contains("Stopped: YES"), "{}", st.text);
-    // Looking is still allowed while stopped.
-    rig.ok("observe", json!({"window": rig.title}));
+    // A stop is total: the agent cannot even look until the user resumes.
+    let e = rig.err("observe", json!({"window": rig.title}));
+    assert!(e.starts_with("stopped_by_user"), "{e}");
 
     rig.safety.resume();
     assert!(
@@ -524,7 +525,7 @@ fn the_agents_own_escape_does_not_stop() {
 #[ignore = "drives the real desktop; run on the CI runner"]
 fn a_stop_from_another_process_reaches_this_one() {
     let rig = Rig::new();
-    rig.ok("status", json!({}));
+    let name = rig.ref_of(NAME);
     assert!(
         helper(&["--signal-stop"]),
         "the helper could not signal the stop"
@@ -534,7 +535,6 @@ fn a_stop_from_another_process_reaches_this_one() {
         "the shared stop did not reach this process"
     );
     assert_eq!(rig.safety.stop_reason(), "stop signaled by the e2e fixture");
-    let name = rig.ref_of(NAME);
     let e = rig.err("click", json!({"ref": name}));
     assert!(e.starts_with("stopped_by_user"), "{e}");
     rig.safety.resume();

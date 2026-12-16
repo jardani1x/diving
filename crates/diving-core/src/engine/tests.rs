@@ -347,14 +347,59 @@ fn type_with_ref_replace_and_submit() {
         ElementAction::Focus,
         "focused first"
     );
+    // Emptied through the value pattern (Ctrl+A is not universal).
+    assert_eq!(
+        d.element_actions[1].1,
+        ElementAction::SetValue(String::new()),
+        "cleared before typing"
+    );
+    assert!(
+        !d.events.contains(&InputEvent::Key {
+            vk: crate::keys::vk::CONTROL,
+            down: true
+        }),
+        "no ctrl+a when the value pattern worked"
+    );
+    assert_eq!(d.typed_text(), "ada@example.com\n");
+    let h = d.handle_of("To").unwrap();
+    drop(d);
+    assert_eq!(
+        t.fake.desk().node_mut(h).unwrap().value.as_deref(),
+        Some("ada@example.com")
+    );
+}
+
+#[test]
+fn replace_falls_back_to_ctrl_a_and_reports_what_the_field_holds() {
+    let t = setup();
+    let r = ref_of(
+        &t.ok(
+            "find",
+            json!({"name": "To", "exact": true, "all_windows": true}),
+        )
+        .text,
+        "To",
+    );
+    // An app whose value pattern ignores the clear.
+    let h = t.fake.desk().handle_of("To").unwrap();
+    t.fake.desk().node_mut(h).unwrap().value = Some("old ".into());
+    t.fake.desk().node_mut(h).unwrap().state.read_only = Some(true);
+    let out = t.ok("type", json!({"ref": r, "text": "new", "replace": true}));
+    let d = t.fake.desk();
     assert!(
         d.events.contains(&InputEvent::Key {
             vk: crate::keys::vk::CONTROL,
             down: true
         }),
-        "ctrl+a to replace"
+        "ctrl+a when the value pattern cannot be used"
     );
-    assert_eq!(d.typed_text(), "ada@example.com\n");
+    drop(d);
+    // The fake ignores Ctrl+A, so the old text stays: the agent is told.
+    assert!(
+        out.text.contains("The field now reads \"old new\""),
+        "{}",
+        out.text
+    );
 }
 
 #[test]

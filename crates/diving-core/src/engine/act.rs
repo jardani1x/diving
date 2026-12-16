@@ -372,8 +372,7 @@ impl Engine {
         }
         let base = self.begin_input(st)?;
         if a.replace {
-            let all = keys::parse_combo("ctrl+a").map_err(|e| ToolError::platform(e.0))?;
-            self.press_combo(st, base, &all)?;
+            self.clear_for_replace(st, base, node.as_ref())?;
         }
         let typed = match a.method {
             TypeMethod::Paste => {
@@ -399,11 +398,77 @@ impl Engine {
                 "Typed"
             }
         );
+        if a.replace
+            && let Some(now) = self.value_after_replace(node.as_ref(), &a.text)
+        {
+            let _ = write!(
+                msg,
+                " The field now reads {}, not just the new text.",
+                crate::tree::quote(&now, 200)
+            );
+        }
         if a.submit {
             self.tap(st, base, keys::vk::RETURN)?;
             msg.push_str(" Pressed Enter.");
         }
         self.finish(st, msg, a.screenshot)
+    }
+
+    /// Empty a field before typing over it. The value pattern does it
+    /// reliably (classic Win32 edit fields ignore Ctrl+A); Ctrl+A is the
+    /// fallback where there is no value pattern or it did not take.
+    fn clear_for_replace(
+        &self,
+        st: &mut State,
+        base: u64,
+        node: Option<&ElementNode>,
+    ) -> ToolResult<()> {
+        if let Some(n) = node
+            && n.patterns.has(Patterns::VALUE)
+            && n.state.read_only != Some(true)
+            && self
+                .platform
+                .element_action(n.handle, &ElementAction::SetValue(String::new()))
+                .is_ok()
+        {
+            // A password field's value cannot be read back: trust the call.
+            let emptied = n.state.password
+                || self
+                    .platform
+                    .element_refresh(n.handle)
+                    .map(|r| r.value.is_none_or(|v| v.is_empty()))
+                    .unwrap_or(false);
+            if emptied {
+                return Ok(());
+            }
+        }
+        let all = keys::parse_combo("ctrl+a").map_err(|e| ToolError::platform(e.0))?;
+        self.press_combo(st, base, &all)
+    }
+
+    /// After typing over a field: its value, if it is not the typed text
+    /// (the app kept the old text, or reformatted the new). Typed input is
+    /// processed asynchronously, so this waits briefly for it to arrive.
+    /// Never for password fields, whose value Diving does not read.
+    fn value_after_replace(&self, node: Option<&ElementNode>, text: &str) -> Option<String> {
+        let n = node?;
+        if n.state.password || !n.patterns.has(Patterns::VALUE) || text.chars().count() > 400 {
+            return None;
+        }
+        let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+        let want = norm(text);
+        let mut last = None;
+        for i in 0..8 {
+            if i > 0 {
+                self.platform.sleep(Duration::from_millis(60));
+            }
+            let now = self.platform.element_refresh(n.handle).ok()?.value?;
+            if norm(&now) == want {
+                return None;
+            }
+            last = Some(now);
+        }
+        last
     }
 
     pub(super) fn key(&self, st: &mut State, a: KeyArgs, cx: &mut Cx) -> ToolResult<ToolOutput> {
