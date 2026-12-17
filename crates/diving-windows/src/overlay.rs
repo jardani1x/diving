@@ -9,7 +9,8 @@ pub const PILL_WIDTH: i32 = 440;
 pub const PILL_HEIGHT: i32 = 34;
 /// Space between the pill and the edge of the work area.
 pub const PILL_MARGIN: i32 = 8;
-pub const STOP_WIDTH: i32 = 64;
+/// The pill's button, wide enough for "Resume…" as well as "Stop".
+pub const BUTTON_WIDTH: i32 = 80;
 pub const OUTLINE_THICKNESS: i32 = 3;
 /// Space between the outline and its target, so it never covers it.
 pub const OUTLINE_GAP: i32 = 2;

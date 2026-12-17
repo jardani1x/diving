@@ -42,6 +42,8 @@ mod platform;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
+pub mod resume;
+#[cfg(windows)]
 mod shared;
 #[cfg(windows)]
 mod stop;

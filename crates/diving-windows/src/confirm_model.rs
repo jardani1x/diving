@@ -16,6 +16,11 @@ use std::time::Duration;
 pub const ID_ALLOW: i32 = 101;
 pub const ID_ALLOW_SESSION: i32 = 102;
 pub const ID_DENY: i32 = 103;
+/// The resume question's choices.
+pub const ID_RESUME: i32 = 111;
+pub const ID_STAY: i32 = 112;
+/// The resume question's title (how `resume.rs` finds an open one).
+pub const RESUME_TITLE: &str = "Diving: resume agents?";
 
 /// How long the buttons that grant something stay disabled after the
 /// question appears, so a click or key press meant for the window that was
@@ -155,6 +160,44 @@ pub fn confirmation(
         who_answers: "Only a click or key press of yours counts.".into(),
         on_timeout: "If you do not answer, Diving denies it".into(),
         near,
+    }
+}
+
+/// The question before agents may act again after a stop (invariant 12:
+/// only the user resumes). `reason` says what stopped them ("Esc was
+/// pressed twice"); another process may have written it, so it is shown
+/// as one line, cut short.
+pub fn resume_question(reason: &str, timeout: Duration) -> Question {
+    let stopped = match one_line_cut(reason, MAX_REASON) {
+        r if r.is_empty() => "Agents were stopped.".to_string(),
+        r => format!("Agents were stopped: {r}."),
+    };
+    Question {
+        title: RESUME_TITLE.into(),
+        heading: "Let agents act again?".into(),
+        paragraphs: vec![
+            stopped,
+            "If you resume, every agent connected to Diving can use this computer again, \
+             within Diving's settings. Otherwise they stay stopped."
+                .into(),
+        ],
+        choices: vec![
+            Choice {
+                id: ID_RESUME,
+                label: "Resume".into(),
+                grants: true,
+            },
+            Choice {
+                id: ID_STAY,
+                label: "Stay stopped".into(),
+                grants: false,
+            },
+        ],
+        default: ID_STAY,
+        timeout,
+        who_answers: "Only a click or key press of yours counts.".into(),
+        on_timeout: "If you do not answer, agents stay stopped and this closes".into(),
+        near: None,
     }
 }
 
@@ -333,6 +376,34 @@ mod tests {
     }
 
     #[test]
+    fn the_resume_question_defaults_to_staying_stopped() {
+        let q = resume_question("Esc was pressed twice", Duration::from_secs(60));
+        assert!(q.is_well_formed());
+        assert_eq!(q.title, "Diving: resume agents?");
+        assert_eq!(
+            q.paragraphs[0],
+            "Agents were stopped: Esc was pressed twice."
+        );
+        let labels: Vec<&str> = q.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Resume", "Stay stopped"]);
+        assert!(q.choice(ID_RESUME).unwrap().grants);
+        assert_eq!(q.default, ID_STAY);
+        assert_eq!(
+            q.status(Duration::from_secs(60), None),
+            "Only a click or key press of yours counts. \
+             If you do not answer, agents stay stopped and this closes in 60 s."
+        );
+        // The reason can come from another process: one line, cut short.
+        let odd = resume_question(&format!("x\u{202e}\n{}", "y".repeat(400)), q.timeout);
+        assert!(!odd.paragraphs[0].contains('\n') && !odd.paragraphs[0].contains('\u{202e}'));
+        assert!(odd.paragraphs[0].chars().count() <= MAX_REASON + 30);
+        assert_eq!(
+            resume_question(" ", q.timeout).paragraphs[0],
+            "Agents were stopped."
+        );
+    }
+
+    #[test]
     fn a_question_whose_default_grants_is_not_well_formed() {
         let mut q = question();
         q.default = ID_ALLOW;
@@ -356,13 +427,7 @@ mod tests {
         assert!(ignored.starts_with("Ignored a click or key press that a program made"));
         assert!(ignored.ends_with("Diving denies it in 3 s."));
         let longest = q.longest_status().chars().count();
-        for why in [
-            None,
-            Some(NotTheUser::Sent),
-            Some(NotTheUser::Injected),
-            Some(NotTheUser::NoInput),
-            Some(NotTheUser::Elsewhere),
-        ] {
+        for why in NotTheUser::ALL.map(Some).into_iter().chain([None]) {
             assert!(q.status(q.timeout, why).chars().count() <= longest);
         }
     }

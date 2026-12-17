@@ -40,6 +40,15 @@ enum Command {
     Serve(ServeOpts),
     /// Stop every agent now, like pressing Esc twice.
     Stop,
+    /// Ask on screen whether stopped agents may act again. Only your own
+    /// click or key press on the question's Resume button resumes them.
+    /// Exits with 0 if agents can act when it ends, 1 if they stay stopped.
+    Resume {
+        /// Seconds to wait for your answer.
+        #[arg(long, value_name = "SECS", default_value_t = 60,
+              value_parser = clap::value_parser!(u64).range(5..=3600))]
+        timeout: u64,
+    },
     /// Show whether agents are stopped and which one is acting.
     Status,
 }
@@ -51,6 +60,7 @@ fn main() -> ExitCode {
         Command::Mcp(opts) => run_mcp(&opts),
         Command::Serve(opts) => http::run(&opts),
         Command::Stop => control::stop(),
+        Command::Resume { timeout } => control::resume(Duration::from_secs(timeout)),
         Command::Status => control::status(),
     }
 }

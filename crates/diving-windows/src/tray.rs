@@ -2,9 +2,10 @@
 //! process whose UI thread holds the named mutex [`TRAY_MUTEX`] shows it,
 //! and the others wait on that mutex in their message loops, so when the
 //! owner ends (or crashes: the mutex is then abandoned) the next one takes
-//! over at once. Its menu stops every agent and opens Diving's logs and
-//! settings; its picture and tooltip say whether agents are stopped and
-//! which agent holds the desktop.
+//! over at once. Its menu stops every agent, asks the user whether to let
+//! them act again, and opens Diving's logs and settings; its picture and
+//! tooltip say whether agents are stopped and which agent holds the
+//! desktop.
 //!
 //! Everything here runs on the UI thread (`ui.rs`). The menu and the About
 //! box run their own message loops, during which other window messages
@@ -57,6 +58,7 @@ pub const ID_STOP: u16 = 101;
 pub const ID_LOGS: u16 = 102;
 pub const ID_SETTINGS: u16 = 103;
 pub const ID_ABOUT: u16 = 104;
+pub const ID_RESUME: u16 = 105;
 
 /// The tray window's text says what this process does with the icon, for
 /// `diving doctor`, tests and Spy++. The window itself is never shown.
@@ -431,22 +433,28 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
-        let stop_flags = if stopped {
-            MF_STRING | MF_GRAYED
+        let (stop_flags, resume_flags) = if stopped {
+            (MF_STRING | MF_GRAYED, MF_STRING)
         } else {
-            MF_STRING
+            (MF_STRING, MF_STRING | MF_GRAYED)
         };
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(header.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, stop_flags, ID_STOP as usize, w!("&Stop all agents"));
+        // Only asks: the question resumes on the user's own press alone.
+        let _ = AppendMenuW(
+            menu,
+            resume_flags,
+            ID_RESUME as usize,
+            w!("&Resume agents\u{2026}"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_LOGS as usize, w!("Open &logs folder"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Open s&ettings"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT as usize, w!("&About Diving"));
-        if !stopped {
-            let _ = SetMenuDefaultItem(menu, u32::from(ID_STOP), 0);
-        }
+        let default = if stopped { ID_RESUME } else { ID_STOP };
+        let _ = SetMenuDefaultItem(menu, u32::from(default), 0);
         // The menu closes when the user clicks elsewhere only if its window
         // is in the foreground; the posted message ends the menu's loop
         // cleanly (the documented pattern for notification-area menus).
@@ -475,6 +483,10 @@ fn command(id: u16, hwnd: HWND) {
         ID_STOP => {
             with_ambient(|a| a.safety.stop("the Stop item in Diving's tray menu"));
             refresh();
+        }
+        // Any program could send this command; it only opens the question.
+        ID_RESUME => {
+            with_ambient(|a| a.ask_to_resume());
         }
         ID_LOGS => {
             if let Some(info) = info {
@@ -557,6 +569,7 @@ fn about(hwnd: HWND, info: Option<&TrayInfo>) {
             text.push_str("To stop every agent at once: choose Stop all agents in this menu.\n")
         }
     }
+    text.push_str("To let them act again: choose Resume agents\u{2026} in this menu.\n");
     if let Some(i) = info {
         text.push_str(&format!(
             "\nSettings: {}\nLogs: {}\n",

@@ -1,6 +1,6 @@
 //! Diving's own windows on the user's desktop: the activity pill (which
-//! agent acts and what it does, with a Stop button) and the outline around
-//! the target of an action. They live on one thread with a message loop,
+//! agent acts and what it does, with a Stop button that, once used, offers
+//! to resume) and the outline around the target of an action. They live on one thread with a message loop,
 //! started on first use. Other threads queue commands on a channel and
 //! wake the thread through a message-only window: window messages, unlike
 //! thread messages, are not lost while a menu or dialog runs its own loop.
@@ -14,14 +14,15 @@
 //! and never covers its target.
 
 use crate::overlay::{
-    self, OUTLINE_GAP, OUTLINE_THICKNESS, PILL_HEIGHT, PILL_MARGIN, PILL_WIDTH, STOP_WIDTH, scale,
+    self, BUTTON_WIDTH, OUTLINE_GAP, OUTLINE_THICKNESS, PILL_HEIGHT, PILL_MARGIN, PILL_WIDTH, scale,
 };
+use crate::resume;
 use crate::tray::{self, TrayInfo};
 use crate::util::{rect_of, wide};
 use diving_core::geometry::{Point, Rect};
 use diving_core::platform::Activity;
 use diving_core::safety::SafetyState;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -85,10 +86,14 @@ const HIDE_TIMER: usize = 1;
 /// The pill stays this long after the last action, so the user can still
 /// reach its Stop button between an agent's actions.
 const LINGER: Duration = Duration::from_millis(2500);
-/// After its Stop button is clicked, the pill says so for this long.
-const STOPPED_LINGER: Duration = Duration::from_secs(4);
+/// After its Stop button is clicked, the pill says so, and offers to
+/// resume, for this long.
+const STOPPED_LINGER: Duration = Duration::from_secs(8);
 /// What the pill says once its Stop button has stopped the agents.
 pub const STOPPED_TEXT: &str = "Stopped: agents can't act until you resume them.";
+/// The pill's button, before and after it stopped the agents.
+pub const STOP_TEXT: &str = "Stop";
+pub const RESUME_TEXT: &str = "Resume…";
 /// How long a caller waits for the UI thread to apply a command.
 const SEND_TIMEOUT_MS: u32 = 500;
 /// The pill moves away from points closer than this to it.
@@ -122,6 +127,10 @@ struct Shared {
     excluded: AtomicBool,
     /// The hidden window of the tray icon (0: none).
     tray_window: AtomicIsize,
+    /// Set when the UI closes: a resume question still open goes away.
+    closing: Arc<AtomicBool>,
+    /// The thread asking whether to resume, if one was started.
+    resuming: Mutex<Option<JoinHandle<()>>>,
 }
 
 /// The running UI thread; dropping it closes its windows and ends it.
@@ -141,6 +150,8 @@ impl Ui {
             pill: Mutex::new(None),
             excluded: AtomicBool::new(false),
             tray_window: AtomicIsize::new(0),
+            closing: Arc::new(AtomicBool::new(false)),
+            resuming: Mutex::new(None),
         });
         let (ready, started) = mpsc::channel();
         let thread_shared = shared.clone();
@@ -231,6 +242,7 @@ impl Ui {
         let Some(join) = self.join.take() else {
             return true;
         };
+        self.shared.closing.store(true, Ordering::SeqCst);
         // SAFETY: asks our own control window to end the message loop.
         unsafe {
             let _ = PostMessageW(Some(self.hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -239,9 +251,22 @@ impl Ui {
         while !join.is_finished() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
+        // A resume question sees `closing` within a fraction of a second.
+        let resuming = self
+            .shared
+            .resuming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let asked = resuming.is_none_or(|r| {
+            while !r.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            r.is_finished() && r.join().is_ok()
+        });
         if join.is_finished() {
             let _ = join.join();
-            true
+            asked
         } else {
             false
         }
@@ -331,6 +356,29 @@ pub(crate) struct Ambient {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static AMBIENT: RefCell<Option<Ambient>> = const { RefCell::new(None) };
+    /// The pill's button reads "Resume…": it stopped the agents.
+    static PILL_RESUMES: Cell<bool> = const { Cell::new(false) };
+}
+
+impl Ambient {
+    /// Ask whether agents may act again (the tray's Resume item, the pill's
+    /// Resume button), on a thread of its own: this one must not wait. A
+    /// question already open comes to the front instead.
+    pub(crate) fn ask_to_resume(&self) {
+        let mut slot = self
+            .shared
+            .resuming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|t| !t.is_finished()) {
+            resume::bring_to_front();
+            return;
+        }
+        if let Some(done) = slot.take() {
+            let _ = done.join();
+        }
+        *slot = resume::ask_in_background(self.safety.clone(), self.shared.closing.clone());
+    }
 }
 
 /// Run `f` with the thread's [`Ambient`], unless it is not set (or, in a
@@ -487,6 +535,7 @@ unsafe fn create_windows() -> Result<Windows, String> {
             .map_err(|e| format!("GetModuleHandleW: {e}"))?;
         let pill_class = wide(PILL_CLASS);
         let outline_class = wide(OUTLINE_CLASS);
+        let stop_text = wide(STOP_TEXT);
         // Stock and system brushes are never freed, so a class registered
         // once outlives every UI thread safely.
         let gray = HBRUSH(GetStockObject(DKGRAY_BRUSH).0);
@@ -556,7 +605,7 @@ unsafe fn create_windows() -> Result<Windows, String> {
             let stop = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("BUTTON"),
-                w!("Stop"),
+                PCWSTR(stop_text.as_ptr()),
                 WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
                 0,
                 0,
@@ -681,18 +730,31 @@ unsafe extern "system" fn control_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 
 unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_COMMAND
+            if wp.0 & 0xffff == STOP_ID
+                && (wp.0 >> 16) as u32 == BN_CLICKED
+                && PILL_RESUMES.get() =>
+        {
+            // The question takes over: it alone can resume, and only by the
+            // user's own press. Any program may open it, as with the tray.
+            hide_pill(hwnd);
+            with_ambient(|a| a.ask_to_resume());
+            LRESULT(0)
+        }
         WM_COMMAND if wp.0 & 0xffff == STOP_ID && (wp.0 >> 16) as u32 == BN_CLICKED => {
             with_ambient(|a| a.safety.stop("the Stop button on Diving's activity bar"));
-            // Say that it worked; the next action (after a resume) puts the
-            // button back.
+            // Say that it worked, and offer the way back for a while; the
+            // next action (after a resume) puts the Stop button back.
+            PILL_RESUMES.set(true);
             let text = wide(STOPPED_TEXT);
+            let button = wide(RESUME_TEXT);
             // SAFETY: our own window, its children and its timer.
             unsafe {
                 if let Ok(label) = GetDlgItem(Some(hwnd), LABEL_ID as i32) {
                     let _ = SetWindowTextW(label, PCWSTR(text.as_ptr()));
                 }
                 if let Ok(stop) = GetDlgItem(Some(hwnd), STOP_ID as i32) {
-                    let _ = EnableWindow(stop, false);
+                    let _ = SetWindowTextW(stop, PCWSTR(button.as_ptr()));
                 }
                 SetTimer(
                     Some(hwnd),
@@ -724,17 +786,21 @@ unsafe extern "system" fn pill_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(1)
         }
         WM_TIMER if wp.0 == HIDE_TIMER => {
-            // SAFETY: our own window and timer.
-            unsafe {
-                let _ = KillTimer(Some(hwnd), HIDE_TIMER);
-                let _ = ShowWindow(hwnd, SW_HIDE);
-            }
-            with_ambient(|a| *a.shared.pill.lock().unwrap_or_else(|e| e.into_inner()) = None);
+            hide_pill(hwnd);
             LRESULT(0)
         }
         // SAFETY: default handling, with the arguments we were given.
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+fn hide_pill(pill: HWND) {
+    // SAFETY: our own window and timer.
+    unsafe {
+        let _ = KillTimer(Some(pill), HIDE_TIMER);
+        let _ = ShowWindow(pill, SW_HIDE);
+    }
+    with_ambient(|a| *a.shared.pill.lock().unwrap_or_else(|e| e.into_inner()) = None);
 }
 
 // ------------------------------------------------------------- commands
@@ -749,9 +815,12 @@ impl State {
             }) => {
                 if self.settings.pill {
                     let text = wide(&overlay::pill_text(&client, &action));
+                    let button = wide(STOP_TEXT);
+                    PILL_RESUMES.set(false);
                     // SAFETY: our own child controls; the text outlives the call.
                     unsafe {
                         let _ = SetWindowTextW(self.label, PCWSTR(text.as_ptr()));
+                        let _ = SetWindowTextW(self.stop, PCWSTR(button.as_ptr()));
                         let _ = EnableWindow(self.stop, true);
                         let _ = KillTimer(Some(self.pill), HIDE_TIMER);
                     }
@@ -818,7 +887,7 @@ impl State {
         if self.laid_out != (r.w, r.h) {
             self.laid_out = (r.w, r.h);
             let pad = scale(6, dpi);
-            let stop_w = scale(STOP_WIDTH, dpi);
+            let stop_w = scale(BUTTON_WIDTH, dpi);
             // SAFETY: our own child controls.
             unsafe {
                 let _ = MoveWindow(

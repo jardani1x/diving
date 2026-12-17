@@ -617,3 +617,104 @@ async fn an_agent_cannot_answer_its_own_question() {
         "{reasons}"
     );
 }
+
+/// 4.8 from a terminal: `diving resume` asks and does not resume by itself.
+/// A script's click on the question's Resume is ignored, agents stay
+/// stopped, and the command says so with exit code 1 when its time is up.
+/// Without a stop there is nothing to ask.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "drives the real desktop; run on the CI runner"]
+async fn diving_resume_asks_and_only_the_user_can_answer() {
+    use diving_core::safety::NotTheUser;
+    use diving_windows::confirm::STATUS_ID;
+    use diving_windows::confirm_model::{ID_RESUME, ID_STAY, RESUME_TITLE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetWindowTextW};
+    let _reset = ResetStop;
+    // Held for the whole test: the stop lasts while a handle is open.
+    let bridge = diving_windows::StopBridge::open().expect("the stop event");
+    bridge.reset();
+    let free = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(["resume", "--timeout", "5"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&free.stdout);
+    println!("diving resume (not stopped): {said}");
+    assert!(free.status.success(), "{free:?}");
+    assert!(said.contains("Agents are not stopped."), "{said}");
+
+    bridge.signal("a test of `diving resume`");
+    let started = Instant::now();
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(["resume", "--timeout", "8"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start diving resume");
+    let pid = child.id();
+    let dialog = loop {
+        if let Some(h) = question_of(pid) {
+            break h;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "no question showed"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let text_of = |h: windows::Win32::Foundation::HWND| {
+        let mut buf = [0u16; 512];
+        // SAFETY: a plain query with a valid buffer.
+        let n = unsafe { GetWindowTextW(h, &mut buf) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    };
+    assert_eq!(text_of(hwnd(dialog)), RESUME_TITLE);
+    // SAFETY: plain queries on another process's window.
+    let item = |id: i32| unsafe { GetDlgItem(Some(hwnd(dialog)), id) }.expect("a control");
+    let (resume, stay, status) = (item(ID_RESUME), item(ID_STAY), item(STATUS_ID));
+    println!("status: {}", text_of(status));
+
+    // The script brings the question to the front and clicks Resume once
+    // it wakes up.
+    let (l, _, _, _) = window_rect(dialog);
+    let (_, st, _, sb) = window_rect(stay.0 as isize);
+    click_untagged(l + 12, (st + sb) / 2);
+    let t = Instant::now();
+    // SAFETY: a plain query.
+    while !unsafe { IsWindowEnabled(resume) }.as_bool() {
+        assert!(t.elapsed() < Duration::from_secs(5), "Resume never woke up");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (rl, rt, rr, rb) = window_rect(resume.0 as isize);
+    click_untagged((rl + rr) / 2, (rt + rb) / 2);
+    let t = Instant::now();
+    while !text_of(status).starts_with(NotTheUser::Injected.explain()) {
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "status: {}",
+            text_of(status)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("status: {}", text_of(status));
+    let status_cmd = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .arg("status")
+        .output()
+        .unwrap();
+    let status_out = String::from_utf8_lossy(&status_cmd.stdout);
+    assert!(status_out.contains("Stopped: yes"), "{status_out}");
+
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output())
+        .await
+        .unwrap()
+        .expect("diving resume ends");
+    let said = String::from_utf8_lossy(&out.stdout);
+    println!("diving resume: {:?}\n{said}", out.status);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains(NotTheUser::Injected.explain()), "{said}");
+    assert!(
+        said.contains("No answer in time: agents stay stopped."),
+        "{said}"
+    );
+    assert!(bridge.is_signaled(), "a script resumed the agents");
+    assert!(question_of(pid).is_none(), "the question stayed");
+}

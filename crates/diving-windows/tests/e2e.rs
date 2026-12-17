@@ -21,7 +21,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const FIXTURE: &str = env!("CARGO_BIN_EXE_diving-fixture");
@@ -1179,11 +1179,11 @@ fn the_pill_names_the_agent_and_stays_out_of_screenshots() {
 }
 
 /// 4.5: a real click on the pill's Stop button stops every agent, and the
-/// pill says so.
+/// pill says so; its button then offers to resume (4.8), which only asks.
 #[test]
 #[ignore = "drives the real desktop; run on the CI runner"]
 fn the_pill_stop_button_stops_agents() {
-    use diving_windows::ui::{PILL_CLASS, STOPPED_TEXT};
+    use diving_windows::ui::{PILL_CLASS, RESUME_TEXT, STOP_TEXT, STOPPED_TEXT};
     let rig = Rig::with(overlay_config());
     rig.platform.show_activity(&acting(None));
     let pill = own_windows(&rig.platform, PILL_CLASS);
@@ -1205,12 +1205,40 @@ fn the_pill_stop_button_stops_agents() {
         (label.text == STOPPED_TEXT).then_some(label)
     });
     assert!(said.is_some(), "{:?}", child(pill, "Static").text);
-    assert!(
-        !child(pill, "Button").enabled,
-        "Stop is spent until resumed"
+    let button = child(pill, "Button");
+    assert_eq!(
+        button.text, RESUME_TEXT,
+        "the spent Stop offers the way back"
     );
+    assert!(button.enabled);
     let msg = rig.err("observe", json!({}));
     assert!(msg.contains("stopped"), "{msg}");
+
+    // 4.8: the pill's Resume only asks. The question takes the pill's
+    // place, and a program's click on its Resume button is ignored.
+    click_untagged(button.rect.center());
+    let q = Asking::opened(RESUME_TITLE);
+    assert!(
+        own_windows(&rig.platform, PILL_CLASS).is_empty(),
+        "the pill stayed"
+    );
+    q.arm(ID_RESUME, ID_STAY);
+    let r = window_rect(q.item(ID_RESUME));
+    click_untagged(Point::new(r.x + r.w / 2, r.y + r.h / 2));
+    q.shows(NotTheUser::Injected, "a SendInput click on Resume");
+    drop(q); // closing the question: agents stay stopped
+    let gone = wait_for(Duration::from_secs(3), || {
+        visible_own(CONFIRM_CLASS).is_empty().then_some(())
+    });
+    assert!(gone.is_some(), "the question stayed");
+    assert!(rig.safety.is_stopped(), "agents were resumed");
+
+    // Once the user has resumed them, the next action brings Stop back.
+    rig.safety.resume();
+    rig.platform.show_activity(&acting(None));
+    let button = child(pill, "Button");
+    assert_eq!(button.text, STOP_TEXT);
+    assert!(button.enabled);
 }
 
 /// 4.5: the pill never hides a target from the policy or catches an
@@ -1497,11 +1525,12 @@ fn tray_menu(w: isize) -> Vec<(String, bool)> {
 
 /// 4.4: the menu, opened as the shell does, says what agents are doing
 /// and offers Stop first; the command it sends for "Stop all agents" stops
-/// them, after which the menu says so and Stop is spent.
+/// them, after which the menu says so, Stop is spent and Resume is offered
+/// (4.8), which only asks.
 #[test]
 #[ignore = "drives the real desktop; run on the CI runner"]
 fn the_tray_menu_stops_agents() {
-    use diving_windows::tray::{ID_STOP, STANDING_BY};
+    use diving_windows::tray::{ID_RESUME, ID_STOP, STANDING_BY};
     use diving_windows::ui::Ui;
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1525,6 +1554,7 @@ fn the_tray_menu_stops_agents() {
             "No agent is acting",
             "",
             "&Stop all agents",
+            "&Resume agents\u{2026}",
             "",
             "Open &logs folder",
             "Open s&ettings",
@@ -1532,22 +1562,25 @@ fn the_tray_menu_stops_agents() {
             "&About Diving"
         ]
     );
-    assert!(items[0].1 && !items[2].1, "{items:?}");
+    assert!(items[0].1 && !items[2].1 && items[3].1, "{items:?}");
     assert!(!safety.is_stopped(), "closing the menu chose nothing");
 
-    // What the menu sends when "Stop all agents" is chosen.
-    // SAFETY: a message to our own window.
-    unsafe {
-        let _ = SendMessageTimeoutW(
-            hwnd(w),
-            WM_COMMAND,
-            WPARAM(ID_STOP as usize),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
-            5000,
-            None,
-        );
-    }
+    // What the menu sends when one of its items is chosen.
+    let choose = |id: u16| {
+        // SAFETY: a message to our own window.
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                hwnd(w),
+                WM_COMMAND,
+                WPARAM(id as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                5000,
+                None,
+            );
+        }
+    };
+    choose(ID_STOP);
     assert!(safety.is_stopped(), "the tray's Stop did not stop agents");
     assert!(
         safety.stop_reason().contains("tray"),
@@ -1557,8 +1590,29 @@ fn the_tray_menu_stops_agents() {
     let items = tray_menu(w);
     println!("menu while stopped: {items:?}");
     assert_eq!(items[0].0, "Agents are stopped");
-    assert!(items[2].1, "Stop is spent while stopped: {items:?}");
-    assert!(ui.close());
+    assert!(
+        items[2].1 && !items[3].1,
+        "while stopped, Stop is spent and Resume offered: {items:?}"
+    );
+
+    // 4.8: Resume only asks (the question answers to the user alone), at
+    // most once at a time, and the question goes when the UI closes.
+    choose(ID_RESUME);
+    let q = Asking::opened(RESUME_TITLE);
+    choose(ID_RESUME);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        visible_own(CONFIRM_CLASS),
+        vec![q.dialog],
+        "a second question"
+    );
+    assert!(safety.is_stopped());
+    assert!(ui.close(), "the UI or its question did not end");
+    assert!(
+        visible_own(CONFIRM_CLASS).is_empty(),
+        "the question outlived its UI"
+    );
+    assert!(safety.is_stopped(), "closing resumed the agents");
 }
 
 /// Invariant 7 at the keyboard: keys go to the foreground window, so they
@@ -1718,16 +1772,43 @@ fn question(timeout: Duration) -> confirm_model::Question {
     )
 }
 
-/// A question asked on its own thread, as the engine's call does; denied
-/// (closed) if the test ends before it is answered.
-struct Asking {
+/// A question asked on its own thread, as the engine's call does (or one
+/// that Diving opened itself: no thread); denied (closed) if the test ends
+/// before it is answered.
+struct Asking<T = Asked> {
     dialog: isize,
-    thread: Option<std::thread::JoinHandle<Asked>>,
+    thread: Option<std::thread::JoinHandle<T>>,
 }
 
 impl Asking {
     fn start(q: confirm_model::Question, end: impl Fn() -> bool + Send + 'static) -> Asking {
-        let thread = std::thread::spawn(move || confirm::ask(&q, &end));
+        Asking::run(move || confirm::ask(&q, &end))
+    }
+}
+
+impl Asking<()> {
+    /// The question with this title that Diving opened in this process.
+    fn opened(title: &str) -> Asking<()> {
+        Asking {
+            dialog: wait_question(title).expect("the question did not show"),
+            thread: None,
+        }
+    }
+}
+
+/// This process's visible question with this title.
+fn wait_question(title: &str) -> Option<isize> {
+    wait_for(Duration::from_secs(10), || {
+        visible_own(CONFIRM_CLASS)
+            .into_iter()
+            .find(|&h| window_text(h) == title)
+    })
+}
+
+impl<T: std::fmt::Debug + Send + 'static> Asking<T> {
+    /// Run `asks` on a thread of its own and find the question it shows.
+    fn run(asks: impl FnOnce() -> T + Send + 'static) -> Asking<T> {
+        let thread = std::thread::spawn(asks);
         let dialog = wait_for(Duration::from_secs(10), || {
             visible_own(CONFIRM_CLASS).first().copied()
         })
@@ -1781,7 +1862,20 @@ impl Asking {
         assert!(self.is_open(), "{what} answered the question");
     }
 
-    fn answer(mut self) -> Asked {
+    /// Bring the question to the front as a program can (a click that
+    /// reaches no control: left of the `safe` button) and wait until the
+    /// `grant` button wakes up.
+    fn arm(&self, grant: i32, safe: i32) {
+        let r = window_rect(self.dialog);
+        let b = window_rect(self.item(safe));
+        click_untagged(Point::new(r.x + 12, b.y + b.h / 2));
+        let armed = wait_for(Duration::from_secs(5), || {
+            is_enabled(self.item(grant)).then_some(())
+        });
+        assert!(armed.is_some(), "the granting button never woke up");
+    }
+
+    fn answer(mut self) -> T {
         let t = self.thread.take().expect("asked once");
         let asked = t.join().expect("the question's thread");
         println!("answer: {asked:?}");
@@ -1789,15 +1883,18 @@ impl Asking {
     }
 }
 
-impl Drop for Asking {
+impl<T> Drop for Asking<T> {
     fn drop(&mut self) {
         use windows::Win32::Foundation::{LPARAM, WPARAM};
         use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-        if let Some(t) = self.thread.take() {
+        let open = visible_own(CONFIRM_CLASS).contains(&self.dialog);
+        if open {
             // SAFETY: closing a window of this process (it denies).
             unsafe {
                 let _ = PostMessageW(Some(hwnd(self.dialog)), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
+        }
+        if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
     }
@@ -1868,11 +1965,7 @@ fn a_confirmation_counts_only_the_users_own_press() {
 
     // A program can bring the question to the front (a click that
     // reaches no control); the granting buttons wake up a moment later.
-    let r = window_rect(q.dialog);
-    let b = window_rect(deny);
-    click_untagged(Point::new(r.x + 12, b.y + b.h / 2));
-    let armed = wait_for(Duration::from_secs(5), || is_enabled(allow).then_some(()));
-    assert!(armed.is_some(), "Allow never became available");
+    q.arm(ID_ALLOW, ID_DENY);
 
     let center = |h: isize| {
         let r = window_rect(h);
@@ -2000,7 +2093,6 @@ fn a_confirmation_counts_only_the_users_own_press() {
 #[test]
 #[ignore = "drives the real desktop; run on the CI runner"]
 fn a_question_starts_disarmed_and_ends_by_timeout_or_request() {
-    use std::sync::atomic::AtomicBool;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
     let started = Instant::now();
     let q = Asking::start(question(Duration::from_millis(2500)), || false);
@@ -2067,4 +2159,161 @@ fn a_question_starts_disarmed_and_ends_by_timeout_or_request() {
     println!("USER and GDI objects: before {before:?}, after 20 questions {after:?}");
     assert!(after.0 <= before.0 + 2, "USER objects leak");
     assert!(after.1 <= before.1 + 2, "GDI objects leak");
+}
+
+// ------------------------------------------------------ 4.8: resuming
+
+use diving_windows::confirm_model::{ID_RESUME, ID_STAY, RESUME_TITLE};
+use diving_windows::resume::{self, ResumeAsked, Resumed, StopState};
+
+/// A stop that the test holds, as `diving resume` holds the session's.
+struct TestStop {
+    stopped: AtomicBool,
+    resumes: AtomicUsize,
+}
+
+impl TestStop {
+    fn new(stopped: bool) -> Arc<TestStop> {
+        Arc::new(TestStop {
+            stopped: AtomicBool::new(stopped),
+            resumes: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl StopState for TestStop {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+    fn reason(&self) -> String {
+        "Esc was pressed twice".into()
+    }
+    fn resume(&self) {
+        self.resumes.fetch_add(1, Ordering::SeqCst);
+        self.stopped.store(false, Ordering::SeqCst);
+    }
+}
+
+fn ask_resume(stop: &Arc<TestStop>, timeout: Duration) -> Asking<ResumeAsked> {
+    let stop = stop.clone();
+    Asking::run(move || resume::ask(&*stop, timeout, &|| false))
+}
+
+/// 4.8: no program can resume agents through the question: a SendInput
+/// click, BM_CLICK and a posted WM_COMMAND on Resume are each ignored. One
+/// question at a time: a second request finds the open one. Anyone may
+/// decline.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_resume_question_resumes_only_for_the_user() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, BN_CLICKED, PostMessageW, SendMessageW, WM_COMMAND,
+    };
+    let stop = TestStop::new(true);
+    let q = ask_resume(&stop, Duration::from_secs(60));
+    let (resume_button, stay) = (q.item(ID_RESUME), q.item(ID_STAY));
+    println!(
+        "question: {:?}; status: {}",
+        window_rect(q.dialog),
+        q.status()
+    );
+    assert_eq!(window_text(q.dialog), RESUME_TITLE);
+    assert_eq!(window_text(resume_button), "Resume");
+    assert_eq!(window_text(stay), "Stay stopped");
+    assert_eq!(q.focus(), stay, "the safe choice has the focus");
+    assert!(
+        q.status()
+            .contains("If you do not answer, agents stay stopped and this closes in"),
+        "{}",
+        q.status()
+    );
+    q.arm(ID_RESUME, ID_STAY);
+
+    let r = window_rect(resume_button);
+    click_untagged(Point::new(r.x + r.w / 2, r.y + r.h / 2));
+    q.shows(NotTheUser::Injected, "a SendInput click on Resume");
+    // SAFETY (both blocks): messages to windows of this process, as another
+    // program could send them.
+    unsafe {
+        SendMessageW(hwnd(resume_button), BM_CLICK, None, None);
+    }
+    q.shows(NotTheUser::Sent, "BM_CLICK on Resume");
+    unsafe {
+        PostMessageW(
+            Some(hwnd(q.dialog)),
+            WM_COMMAND,
+            WPARAM(((BN_CLICKED as usize) << 16) | ID_RESUME as usize),
+            LPARAM(resume_button),
+        )
+        .unwrap();
+    }
+    q.shows(NotTheUser::NoInput, "a posted WM_COMMAND for Resume");
+
+    // A second request, from the tray, the pill or `diving resume`, opens
+    // no second question.
+    let second = {
+        let stop = stop.clone();
+        std::thread::spawn(move || resume::ask(&*stop, Duration::from_secs(60), &|| false))
+            .join()
+            .expect("the second request")
+    };
+    assert_eq!(second.answer, Resumed::AlreadyAsking);
+    assert_eq!(visible_own(CONFIRM_CLASS), vec![q.dialog]);
+    assert!(stop.is_stopped());
+
+    // SAFETY: as above.
+    unsafe {
+        SendMessageW(hwnd(stay), BM_CLICK, None, None);
+    }
+    let asked = q.answer();
+    assert_eq!(asked.answer, Resumed::No);
+    assert_eq!(
+        asked.ignored,
+        vec![NotTheUser::Injected, NotTheUser::Sent, NotTheUser::NoInput]
+    );
+    assert!(stop.is_stopped(), "a program resumed the agents");
+    assert_eq!(stop.resumes.load(Ordering::SeqCst), 0);
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "the question stayed");
+}
+
+/// 4.8: there is nothing to ask when agents are not stopped; the question
+/// goes away by itself when they are resumed elsewhere, when its time is
+/// up, or when its process closes; each time they stay as they were.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_resume_question_ends_without_resuming() {
+    let free = TestStop::new(false);
+    let asked = resume::ask(&*free, Duration::from_secs(60), &|| false);
+    assert_eq!(asked.answer, Resumed::NotStopped);
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "asked anyway");
+
+    let stop = TestStop::new(true);
+    let q = ask_resume(&stop, Duration::from_secs(60));
+    // As when the user answered another Diving process's question.
+    stop.stopped.store(false, Ordering::SeqCst);
+    let t = Instant::now();
+    assert_eq!(q.answer().answer, Resumed::NotStopped);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+
+    stop.stopped.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    let q = ask_resume(&stop, Duration::from_millis(2500));
+    assert_eq!(q.answer().answer, Resumed::TimedOut);
+    assert!(t.elapsed() >= Duration::from_millis(2500));
+
+    let closing = Arc::new(AtomicBool::new(false));
+    let q = {
+        let (stop, closing) = (stop.clone(), closing.clone());
+        Asking::run(move || {
+            resume::ask(&*stop, Duration::from_secs(60), &|| {
+                closing.load(Ordering::SeqCst)
+            })
+        })
+    };
+    closing.store(true, Ordering::SeqCst);
+    assert_eq!(q.answer().answer, Resumed::Ended);
+    assert!(stop.is_stopped());
+    assert_eq!(stop.resumes.load(Ordering::SeqCst), 0);
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "a question stayed");
 }
