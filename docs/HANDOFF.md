@@ -17,7 +17,7 @@ so check it before relying on it.
 | 1. OS-neutral core: engine, policy, safety, audit, tools, fake desktop | done | CI run 49800343422; 107 core tests at handoff |
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
-| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **in progress**: 4.1 done | 4.1: `every_diving_process_is_off_limits_in_every_profile`, `another_diving_process_dialog_is_hidden_and_untouchable` |
+| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **in progress**: 4.1 and 4.2 done, popups closed (below) | 4.1: `every_diving_process_is_off_limits_in_every_profile`, `another_diving_process_dialog_is_hidden_and_untouchable`. 4.2: `diving_exe_embeds_its_manifest`, `windows_runs_diving_per_monitor_dpi_aware` (CI, commit 36a2b93). Popups: `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`, `windows_excluded_from_capture_are_seen_through`, `a_tooltip_over_an_element_is_not_its_window`, e2e `popups_follow_their_apps_rules` (CI, commit 73b12a4). Indicator: `the_indicator_clears_when_an_action_fails_after_showing_it` |
 | 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** (in parallel with 4, §5) | |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
@@ -31,7 +31,10 @@ UI Automation actions; window actions; launching programs with exact
 argument quoting; clipboard; OCR; the stop by Esc Esc or Ctrl+Alt+End from
 any process; the user taking over with keys or the mouse wheel; the
 cross-process stop event and actor lease; cancelling a call
-(`Engine::call_with` with a `CancelToken`).
+(`Engine::call_with` with a `CancelToken`). `diving.exe` embeds its
+manifest (Common Controls 6, per-monitor DPI v2, `asInvoker`), checked at
+run time on CI. Popups (untitled tool windows such as drop-down lists) are
+checked and masked like their app (invariant 13).
 
 Agents connect over MCP [CI]: `diving mcp` (stdio, one process per agent)
 and `diving serve` (Streamable HTTP on loopback, bearer token, `Host` and
@@ -187,6 +190,14 @@ the log shows what an agent would have seen.
 12. Only the user resumes. Every way to resume needs a physical click or key
     press on Diving's own prompt, and no text an agent sees names a way to
     resume (test `agents_are_never_told_how_to_resume`).
+13. Every check and every mask covers every visible window. The platform
+    lists popups (untitled tool windows: tooltips, drop-down lists,
+    Diving's own overlays) with `popup: true`; agents are not shown them as
+    windows (`engine::listed`), but the policy and masking treat them like
+    any window of their app. Windows left out of captures (`uncaptured`,
+    display affinity) are skipped by masking: the image shows what is
+    behind them. Before this, a click over a private app's drop-down list
+    skipped the deny list, and the list was not masked.
 
 ### 3.5 Code conventions
 
@@ -365,13 +376,6 @@ Each step has **Do**, **Verify** and, where needed, **Done when**.
 
 Exit criterion (PLAN.md): a CI test that an injected click cannot answer a
 confirmation; a manual checklist in `docs/TESTING.md`.
-
-**4.2 Application manifest for `diving.exe`.**
-Do: embed a manifest that turns on Common Controls 6 (TaskDialogIndirect
-needs it), per-monitor-v2 DPI awareness and `asInvoker`. Use a build script
-that embeds it when building for Windows, and keep the Linux cross-check
-working (embed it for windows-gnu too, or skip it there).
-Verify: the CI Windows build; the dialog test in 4.7 shows the dialog.
 
 **4.3 UI thread.**
 Do: one thread, started on first use, with a message loop that owns the
@@ -576,7 +580,7 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 | Agents that also have a general shell can bypass Diving: they can script input themselves, reset the stop event, or read the HTTP token. All of it runs as the same Windows user. | The stop and the policy only govern what agents do through Diving | State the limit plainly in README and SECURITY.md. Users who need the stop to bind should not give a desktop agent an unrestricted shell. Diving never tells agents how to resume (tested). |
 | The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | Keep the check small and unit-tested in core; CI proves injected clicks are refused; the manual checklist proves physical clicks work |
 | The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Control and direction-changing characters are already replaced and the name is cut to 60 characters (`Caller::new`, tested); 4.7 must still label it as the agent's own claim |
-| `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later; its effect on GDI capture is unverified | The pill could appear in agent screenshots | Verify on CI (4.5); mask its rectangle as a fallback |
+| `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later; its effect on GDI capture is unverified | The pill could appear in agent screenshots | Verify on CI (4.5). If the affinity does not take, the platform does not mark the window `uncaptured`, so masking covers it as one of Diving's windows |
 | Clients on older MCP protocol versions | rmcp negotiates, but behaviour differs (initialize handshake, sessions) | Test a client pinned to an older version if rmcp allows it |
 | Whether the hooks see keys while an elevated window has focus [?] | Esc Esc might not work over an elevated app | Test on the runner; the tray and pill Stop still work; document |
 | Unsigned binaries | SmartScreen warnings when installing | Document; sign only with a certificate the owner provides |
@@ -618,7 +622,7 @@ add that phase's paragraph.
 
 **Phase 4**
 
-> Step 4.1 is done. All Win32 UI code goes in `crates/diving-windows`;
+> Steps 4.1 and 4.2 are done. All Win32 UI code goes in `crates/diving-windows`;
 > decisions that can be tested without Windows go in `diving-core`. Extend
 > `diving-fixture` with helper modes when a test needs another process to
 > click or type.
