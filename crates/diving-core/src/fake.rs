@@ -9,10 +9,10 @@ use crate::geometry::{Display, Point, Rect};
 use crate::image::{Image, Rgb};
 use crate::keys;
 use crate::platform::{
-    Activity, ConfirmAnswer, ConfirmRequest, DesktopState, ElementAction, InputEvent,
+    Activity, ConfirmAnswer, ConfirmRequest, Confirmed, DesktopState, ElementAction, InputEvent,
     LaunchRequest, Launched, OcrLine, Platform, TreeRequest, WindowAction, WindowId, WindowInfo,
 };
-use crate::safety::{Button, SafetyState};
+use crate::safety::{Button, NotTheUser, SafetyState};
 use crate::tree::{ElementHandle, ElementNode, ElementState, Patterns, Role, Toggle};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -39,6 +39,10 @@ pub struct FakeDesktop {
     pub clipboard: Option<String>,
     pub launched: Vec<LaunchRequest>,
     pub answers: VecDeque<ConfirmAnswer>,
+    /// The client cancels the call while the user is being asked.
+    pub cancel_while_asking: bool,
+    /// Presses the next question ignores before its answer.
+    pub ignored_presses: Vec<NotTheUser>,
     pub confirms: Vec<ConfirmRequest>,
     pub activity: Vec<Activity>,
     pub focused: Option<ElementHandle>,
@@ -169,6 +173,8 @@ impl FakeDesktop {
             clipboard: None,
             launched: vec![],
             answers: VecDeque::new(),
+            cancel_while_asking: false,
+            ignored_presses: vec![],
             confirms: vec![],
             activity: vec![],
             focused: None,
@@ -732,10 +738,18 @@ impl Platform for FakePlatform {
         Ok(self.desk().ocr_lines.clone())
     }
 
-    fn confirm(&self, req: &ConfirmRequest) -> ConfirmAnswer {
+    fn confirm(&self, req: &ConfirmRequest) -> Confirmed {
         let mut d = self.desk();
         d.confirms.push(req.clone());
-        d.answers.pop_front().unwrap_or(ConfirmAnswer::Deny)
+        if d.cancel_while_asking
+            && let Some(c) = &req.cancel
+        {
+            c.cancel();
+        }
+        Confirmed {
+            answer: d.answers.pop_front().unwrap_or(ConfirmAnswer::Deny),
+            ignored: std::mem::take(&mut d.ignored_presses),
+        }
     }
 
     fn show_activity(&self, activity: &Activity) {

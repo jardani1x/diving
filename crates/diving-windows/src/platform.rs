@@ -5,6 +5,8 @@
 //! call installs the input hooks, and the first action starts the UI
 //! thread (the activity pill and the target outline).
 
+use crate::confirm::{self, Outcome};
+use crate::confirm_model;
 use crate::hooks::{HookShared, Hooks};
 use crate::input::{self, Input};
 use crate::lease::Lease;
@@ -20,7 +22,7 @@ use diving_core::geometry::{Display, Point, Rect};
 use diving_core::image::Image;
 use diving_core::keys::{Combo, parse_combo};
 use diving_core::platform::{
-    Activity, ConfirmAnswer, ConfirmRequest, DesktopState, ElementAction, InputEvent,
+    Activity, ConfirmAnswer, ConfirmRequest, Confirmed, DesktopState, ElementAction, InputEvent,
     LaunchRequest, Launched, OcrLine, Platform, TreeRequest, WindowAction, WindowId, WindowInfo,
 };
 use diving_core::safety::SafetyState;
@@ -401,10 +403,45 @@ impl Platform for WindowsPlatform {
         ocr::recognize(image)
     }
 
-    fn confirm(&self, _req: &ConfirmRequest) -> ConfirmAnswer {
-        // The confirmation dialog arrives with the safety UI; until then
-        // nobody can be asked, which the engine treats as "declined".
-        ConfirmAnswer::Unavailable
+    fn confirm(&self, req: &ConfirmRequest) -> Confirmed {
+        if self.closed.load(Ordering::SeqCst) || self.safety.is_stopped() {
+            return ConfirmAnswer::Unavailable.into();
+        }
+        let question = confirm_model::confirmation(
+            &req.client,
+            &req.action,
+            &req.reasons,
+            req.timeout,
+            req.target,
+        );
+        // The pill says who waits, and the outline shows what the question
+        // is about.
+        self.show_activity(&Activity::Acting {
+            client: req.client.clone(),
+            action: "waiting for your answer".into(),
+            target: req.target,
+        });
+        let end = || {
+            self.safety.is_stopped()
+                || self.closed.load(Ordering::SeqCst)
+                || req.cancel.as_ref().is_some_and(|c| c.is_cancelled())
+        };
+        // Asked on this thread (the engine's call), which waits anyway.
+        let asked = confirm::ask(&question, &end);
+        self.show_activity(&Activity::Idle);
+        let answer = match asked.outcome {
+            Outcome::Chosen(confirm_model::ID_ALLOW) => ConfirmAnswer::Allow,
+            Outcome::Chosen(confirm_model::ID_ALLOW_SESSION) => ConfirmAnswer::AllowForSession,
+            // Deny, Esc, the close box; or a stop or cancel, which the
+            // engine reports as such.
+            Outcome::Chosen(_) | Outcome::Ended => ConfirmAnswer::Deny,
+            Outcome::TimedOut => ConfirmAnswer::TimedOut,
+            Outcome::Failed(_) => ConfirmAnswer::Unavailable,
+        };
+        Confirmed {
+            answer,
+            ignored: asked.ignored,
+        }
     }
 
     fn show_activity(&self, activity: &Activity) {

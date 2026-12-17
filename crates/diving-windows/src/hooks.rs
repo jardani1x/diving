@@ -55,7 +55,7 @@ impl HookShared {
             return;
         }
         if down {
-            self.safety.note_user_input(origin == Origin::Physical);
+            self.safety.note_user_input();
         }
         let verdict = self.keys.lock().unwrap_or_else(|e| e.into_inner()).key(
             Vk(vk as u16),
@@ -84,7 +84,7 @@ impl HookShared {
                 | WM_MOUSEWHEEL
                 | WM_MOUSEHWHEEL
         ) {
-            self.safety.note_user_input(origin == Origin::Physical);
+            self.safety.note_user_input();
         }
     }
 }

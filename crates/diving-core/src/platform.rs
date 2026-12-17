@@ -4,11 +4,13 @@
 //! every decision (policy, sequencing, safety checks between input events)
 //! stays in the engine.
 
+use crate::engine::CancelToken;
 use crate::error::ToolResult;
 use crate::geometry::{Display, Point, Rect};
 use crate::image::Image;
 use crate::keys::Vk;
 use crate::safety::Button;
+use crate::safety::NotTheUser;
 use crate::tree::{ElementHandle, ElementNode};
 use std::time::{Duration, Instant};
 
@@ -169,6 +171,27 @@ pub struct ConfirmRequest {
     pub timeout: Duration,
     /// The target on screen, to outline while asking.
     pub target: Option<Rect>,
+    /// The call's cancellation: the question goes away when the client
+    /// cancels the call (the answer is then ignored).
+    pub cancel: Option<CancelToken>,
+}
+
+/// The user's answer, and the presses of a granting button (Allow) that
+/// Diving ignored while asking because they were not the user's: a program
+/// clicking Allow for itself, worth a line in the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmed {
+    pub answer: ConfirmAnswer,
+    pub ignored: Vec<NotTheUser>,
+}
+
+impl From<ConfirmAnswer> for Confirmed {
+    fn from(answer: ConfirmAnswer) -> Confirmed {
+        Confirmed {
+            answer,
+            ignored: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,8 +289,9 @@ pub trait Platform: Send + Sync {
 
     fn ocr(&self, image: &Image) -> ToolResult<Vec<OcrLine>>;
 
-    /// Ask the user, blocking until they answer or the timeout passes.
-    fn confirm(&self, req: &ConfirmRequest) -> ConfirmAnswer;
+    /// Ask the user, blocking until they answer, the timeout passes, the
+    /// stop is pressed or the call is cancelled.
+    fn confirm(&self, req: &ConfirmRequest) -> Confirmed;
 
     /// Show what the agent is doing (indicator and target outline).
     fn show_activity(&self, _activity: &Activity) {}

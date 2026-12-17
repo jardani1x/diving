@@ -70,8 +70,12 @@ impl Drop for Desk {
 
 impl Desk {
     async fn open(name: &str) -> Desk {
+        Desk::open_with(name, CONFIG).await
+    }
+
+    async fn open_with(name: &str, config: &str) -> Desk {
         let home = Home::new(name);
-        std::fs::write(home.0.join("config.toml"), CONFIG).unwrap();
+        std::fs::write(home.0.join("config.toml"), config).unwrap();
         let title = format!("Diving MCP Fixture {}-{name}", std::process::id());
         let state = home.0.join("fixture-state.json");
         let fixture = std::process::Command::new(fixture_exe())
@@ -431,4 +435,185 @@ async fn two_diving_processes_share_one_tray_icon_whose_stop_reaches_both() {
         assert!(icon_rect(wa).is_none(), "the old icon stayed behind");
         assert!(icon_rect(wb).is_some(), "the new owner shows no icon");
     }
+}
+
+/// The visible confirmation window of process `pid`.
+fn question_of(pid: u32) -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    let class: Vec<u16> = diving_windows::confirm::CONFIRM_CLASS
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut after = None;
+    for _ in 0..100 {
+        // SAFETY: plain queries.
+        let h = unsafe { FindWindowExW(None, after, windows::core::PCWSTR(class.as_ptr()), None) }
+            .ok()?;
+        after = Some(h);
+        let mut owner = 0;
+        // SAFETY: plain queries with a valid out pointer.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            if owner == pid && IsWindowVisible(h).as_bool() {
+                return Some(h.0 as isize);
+            }
+        }
+    }
+    None
+}
+
+fn hwnd(h: isize) -> windows::Win32::Foundation::HWND {
+    windows::Win32::Foundation::HWND(h as *mut core::ffi::c_void)
+}
+
+fn window_rect(h: isize) -> (i32, i32, i32, i32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT::default();
+    // SAFETY: a plain query with a valid out pointer.
+    unsafe { GetWindowRect(hwnd(h), &mut r) }.expect("GetWindowRect");
+    (r.left, r.top, r.right, r.bottom)
+}
+
+/// Click at (x, y) with SendInput, as an agent's script would.
+fn click_untagged(x: i32, y: i32) {
+    use diving_windows::coords::normalize;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    // SAFETY: plain metric reads.
+    let (x0, y0, w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let mk = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: normalize(x, x0, w),
+                dy: normalize(y, y0, h),
+                mouseData: 0,
+                dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [
+        mk(MOUSEEVENTF_MOVE),
+        mk(MOUSEEVENTF_LEFTDOWN),
+        mk(MOUSEEVENTF_LEFTUP),
+    ];
+    // SAFETY: fully initialised mouse INPUT records.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "SendInput");
+}
+
+/// 4.7 through MCP: in the assist profile, clicking Submit asks the user.
+/// The agent's own click on Allow is ignored (and logged); Deny declines;
+/// nothing is submitted.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "drives the real desktop; run on the CI runner"]
+async fn an_agent_cannot_answer_its_own_question() {
+    use diving_windows::confirm::STATUS_ID;
+    use diving_windows::confirm_model::{ID_ALLOW, ID_DENY};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, GetDlgItem, GetWindowTextW, SendMessageW,
+    };
+    let config = "[policy]\nprofile = \"assist\"\nconfirm_timeout_secs = 60\n\n\
+                  [ui]\nshow_overlay = false\nhighlight_ms = 0\n";
+    let d = Desk::open_with("confirm", config).await;
+    let pid = d._server.id().expect("the server's process id");
+    let submit = d.ref_of(104).await;
+    let peer = d.client.peer().clone();
+    let asking = tokio::spawn(async move {
+        peer.call_tool(params("click", json!({"ref": submit})))
+            .await
+    });
+
+    let t = Instant::now();
+    let dialog = loop {
+        if let Some(h) = question_of(pid) {
+            break h;
+        }
+        assert!(t.elapsed() < Duration::from_secs(15), "no question showed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // SAFETY: plain queries on another process's window.
+    let item = |id: i32| unsafe { GetDlgItem(Some(hwnd(dialog)), id) }.expect("a control");
+    let (allow, deny, status) = (item(ID_ALLOW), item(ID_DENY), item(STATUS_ID));
+    let status_text = || {
+        let mut buf = [0u16; 512];
+        // SAFETY: a plain query with a valid buffer.
+        let n = unsafe { GetWindowTextW(status, &mut buf) }.max(0) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    };
+    println!("status: {}", status_text());
+
+    // The agent brings the question to the front (a click that reaches no
+    // control) and waits for Allow to wake up.
+    let (l, _, _, _) = window_rect(dialog);
+    let (_, dt, _, db) = window_rect(deny.0 as isize);
+    click_untagged(l + 12, (dt + db) / 2);
+    let t = Instant::now();
+    // SAFETY: a plain query.
+    while !unsafe { IsWindowEnabled(allow) }.as_bool() {
+        assert!(t.elapsed() < Duration::from_secs(5), "Allow never woke up");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (al, at, ar, ab) = window_rect(allow.0 as isize);
+    click_untagged((al + ar) / 2, (at + ab) / 2);
+    let t = Instant::now();
+    while !status_text().starts_with("Ignored a click or key press that a program made") {
+        assert!(
+            t.elapsed() < Duration::from_secs(3),
+            "status: {}",
+            status_text()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    println!("status: {}", status_text());
+    assert!(
+        question_of(pid).is_some(),
+        "the agent answered its own question"
+    );
+
+    // Anyone may deny.
+    // SAFETY: a message to another process's button, as any program may send.
+    unsafe {
+        SendMessageW(deny, BM_CLICK, None, None);
+    }
+    let r = asking.await.unwrap().expect("an answer");
+    println!("> click (asked)\n{}\n", text(&r));
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).contains("declined_by_user"), "{}", text(&r));
+    assert!(question_of(pid).is_none(), "the question stayed");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let state = read_state(&d.state).unwrap_or_default();
+    assert_ne!(state["event"], "submit", "submitted anyway: {state}");
+
+    let records = common::call_records(&d._home.0);
+    let click = records
+        .iter()
+        .find(|r| r["tool"] == "click")
+        .expect("the click is logged");
+    println!("log: {click}");
+    assert_eq!(click["decision"], "declined");
+    let reasons = click["reasons"].to_string();
+    assert!(
+        reasons.contains("ignored while asking (not the user's input): injected_input"),
+        "{reasons}"
+    );
 }

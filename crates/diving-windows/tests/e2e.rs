@@ -1701,3 +1701,366 @@ fn the_tray_about_box_says_how_to_stop() {
     assert!(text.contains("config.toml"), "{text}");
     assert!(ui.close());
 }
+
+// ------------------------------------------------- 4.7: the confirmation
+
+use diving_core::safety::NotTheUser;
+use diving_windows::confirm::{self, Asked, CONFIRM_CLASS, Outcome, STATUS_ID};
+use diving_windows::confirm_model::{self, ID_ALLOW, ID_ALLOW_SESSION, ID_DENY};
+
+fn question(timeout: Duration) -> confirm_model::Question {
+    confirm_model::confirmation(
+        "e2e agent",
+        "click button \"Submit\" in diving-fixture.exe",
+        &["its name has \"submit\"".into()],
+        timeout,
+        None,
+    )
+}
+
+/// A question asked on its own thread, as the engine's call does; denied
+/// (closed) if the test ends before it is answered.
+struct Asking {
+    dialog: isize,
+    thread: Option<std::thread::JoinHandle<Asked>>,
+}
+
+impl Asking {
+    fn start(q: confirm_model::Question, end: impl Fn() -> bool + Send + 'static) -> Asking {
+        let thread = std::thread::spawn(move || confirm::ask(&q, &end));
+        let dialog = wait_for(Duration::from_secs(10), || {
+            visible_own(CONFIRM_CLASS).first().copied()
+        })
+        .expect("the question did not show");
+        Asking {
+            dialog,
+            thread: Some(thread),
+        }
+    }
+
+    fn item(&self, id: i32) -> isize {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        // SAFETY: a plain query.
+        unsafe { GetDlgItem(Some(hwnd(self.dialog)), id) }
+            .map(|h| h.0 as isize)
+            .expect("a control of the question")
+    }
+
+    fn status(&self) -> String {
+        window_text(self.item(STATUS_ID))
+    }
+
+    fn is_open(&self) -> bool {
+        visible_own(CONFIRM_CLASS).contains(&self.dialog)
+    }
+
+    /// The control with the keyboard focus on the question's thread.
+    fn focus(&self) -> isize {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
+        };
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: plain queries with a valid out structure.
+        unsafe {
+            let tid = GetWindowThreadProcessId(hwnd(self.dialog), None);
+            GetGUIThreadInfo(tid, &mut info).expect("GetGUIThreadInfo");
+        }
+        info.hwndFocus.0 as isize
+    }
+
+    /// Wait until the status line shows `why`, the question still open.
+    fn shows(&self, why: NotTheUser, what: &str) {
+        let seen = wait_for(Duration::from_secs(3), || {
+            self.status().starts_with(why.explain()).then_some(())
+        });
+        println!("after {what}: {}", self.status());
+        assert!(seen.is_some(), "{what}: expected {why:?}");
+        assert!(self.is_open(), "{what} answered the question");
+    }
+
+    fn answer(mut self) -> Asked {
+        let t = self.thread.take().expect("asked once");
+        let asked = t.join().expect("the question's thread");
+        println!("answer: {asked:?}");
+        asked
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        if let Some(t) = self.thread.take() {
+            // SAFETY: closing a window of this process (it denies).
+            unsafe {
+                let _ = PostMessageW(Some(hwnd(self.dialog)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            let _ = t.join();
+        }
+    }
+}
+
+fn window_rect(h: isize) -> Rect {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT::default();
+    // SAFETY: a plain query with a valid out pointer.
+    unsafe { GetWindowRect(hwnd(h), &mut r) }.expect("GetWindowRect");
+    Rect::from_ltrb(r.left, r.top, r.right, r.bottom)
+}
+
+fn is_enabled(h: isize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    // SAFETY: a plain query.
+    unsafe { IsWindowEnabled(hwnd(h)) }.as_bool()
+}
+
+/// Press and release a key with SendInput, as any other program would.
+fn key_untagged(vk: u16) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY,
+    };
+    let mk = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [mk(KEYBD_EVENT_FLAGS(0)), mk(KEYEVENTF_KEYUP)];
+    // SAFETY: fully initialised keyboard INPUT records.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "SendInput");
+}
+
+/// 4.7: no program can answer for the user. An agent with a shell would
+/// try these: SendInput on Allow, posted clicks and keys, BM_CLICK (what
+/// UI Automation's Invoke does), a sent or posted WM_COMMAND, moving the
+/// focus with Tab, minimizing the question. Each is ignored, for the
+/// reason the status line names; denying still works for anyone.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_confirmation_counts_only_the_users_own_press() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::SystemServices::MK_LBUTTON;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE, VK_TAB};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, BN_CLICKED, IsIconic, PostMessageW, SC_MINIMIZE, SendMessageW, WM_COMMAND,
+        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SYSCOMMAND,
+    };
+    let q = Asking::start(question(Duration::from_secs(120)), || false);
+    let (allow, session, deny) = (q.item(ID_ALLOW), q.item(ID_ALLOW_SESSION), q.item(ID_DENY));
+    println!("question: {:?}", window_rect(q.dialog));
+    println!("status: {}", q.status());
+    assert_eq!(window_text(q.dialog), "Diving: allow this action?");
+    assert_eq!(window_text(allow), "Allow");
+    assert_eq!(window_text(deny), "Deny");
+    assert_eq!(q.focus(), deny, "the safe choice has the focus");
+
+    // A program can bring the question to the front (a click that
+    // reaches no control); the granting buttons wake up a moment later.
+    let r = window_rect(q.dialog);
+    let b = window_rect(deny);
+    click_untagged(Point::new(r.x + 12, b.y + b.h / 2));
+    let armed = wait_for(Duration::from_secs(5), || is_enabled(allow).then_some(()));
+    assert!(armed.is_some(), "Allow never became available");
+
+    let center = |h: isize| {
+        let r = window_rect(h);
+        Point::new(r.x + r.w / 2, r.y + r.h / 2)
+    };
+    let mouse_at = |h: isize| {
+        let r = window_rect(h);
+        LPARAM((((r.h / 2) as isize) << 16) | (r.w / 2) as isize)
+    };
+    let command = |id: i32, h: isize| {
+        (
+            WPARAM(((BN_CLICKED as usize) << 16) | id as usize),
+            LPARAM(h),
+        )
+    };
+
+    click_untagged(center(allow));
+    q.shows(NotTheUser::Injected, "a SendInput click on Allow");
+
+    // SAFETY (this block and the next ones): messages to windows of this
+    // process, as another program could send them.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(allow)),
+            WM_LBUTTONDOWN,
+            WPARAM(MK_LBUTTON.0 as usize),
+            mouse_at(allow),
+        )
+        .unwrap();
+        PostMessageW(Some(hwnd(allow)), WM_LBUTTONUP, WPARAM(0), mouse_at(allow)).unwrap();
+    }
+    q.shows(NotTheUser::Posted, "a posted click on Allow");
+
+    unsafe {
+        SendMessageW(hwnd(allow), BM_CLICK, None, None);
+    }
+    q.shows(NotTheUser::Sent, "BM_CLICK on Allow");
+
+    let (wp, lp) = command(ID_ALLOW, allow);
+    unsafe {
+        PostMessageW(Some(hwnd(q.dialog)), WM_COMMAND, wp, lp).unwrap();
+    }
+    q.shows(NotTheUser::NoInput, "a posted WM_COMMAND for Allow");
+
+    unsafe {
+        PostMessageW(
+            Some(hwnd(session)),
+            WM_KEYDOWN,
+            WPARAM(VK_SPACE.0 as usize),
+            LPARAM(1),
+        )
+        .unwrap();
+        PostMessageW(
+            Some(hwnd(session)),
+            WM_KEYUP,
+            WPARAM(VK_SPACE.0 as usize),
+            LPARAM(0xC000_0001),
+        )
+        .unwrap();
+    }
+    q.shows(
+        NotTheUser::Posted,
+        "a posted Space on Allow for this session",
+    );
+
+    let (wp, lp) = command(ID_ALLOW_SESSION, session);
+    unsafe {
+        SendMessageW(hwnd(q.dialog), WM_COMMAND, Some(wp), Some(lp));
+    }
+    q.shows(
+        NotTheUser::Sent,
+        "a sent WM_COMMAND for Allow for this session",
+    );
+
+    // A program's keys reach no control: the focus stays on Deny, and an
+    // Enter neither answers nor closes the question.
+    key_untagged(VK_TAB.0);
+    key_untagged(VK_TAB.0);
+    key_untagged(VK_RETURN.0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(q.focus(), deny, "a program moved the focus");
+    assert!(q.is_open(), "a program's Enter answered the question");
+
+    // Nor can a program hide it away.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(q.dialog)),
+            WM_SYSCOMMAND,
+            WPARAM(SC_MINIMIZE as usize),
+            LPARAM(0),
+        )
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // SAFETY: a plain query.
+    assert!(!unsafe { IsIconic(hwnd(q.dialog)) }.as_bool(), "minimized");
+    assert!(q.is_open());
+
+    // Anyone may deny.
+    unsafe {
+        SendMessageW(hwnd(deny), BM_CLICK, None, None);
+    }
+    let asked = q.answer();
+    assert_eq!(asked.outcome, Outcome::Chosen(ID_DENY));
+    assert_eq!(
+        asked.ignored,
+        vec![
+            NotTheUser::Injected,
+            NotTheUser::Posted,
+            NotTheUser::Sent,
+            NotTheUser::NoInput,
+            NotTheUser::Posted,
+            NotTheUser::Sent,
+        ]
+    );
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "the question stayed");
+}
+
+/// 4.7: the question starts with its granting buttons asleep, stays out of
+/// screenshots, and goes away when its time is up or the caller ends it.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_question_starts_disarmed_and_ends_by_timeout_or_request() {
+    use std::sync::atomic::AtomicBool;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+    let started = Instant::now();
+    let q = Asking::start(question(Duration::from_millis(2500)), || false);
+    assert!(!is_enabled(q.item(ID_ALLOW)), "Allow was available at once");
+    assert!(!is_enabled(q.item(ID_ALLOW_SESSION)));
+    assert!(is_enabled(q.item(ID_DENY)));
+    let mut affinity = 0u32;
+    // SAFETY: a plain query with a valid out pointer.
+    let known = unsafe { GetWindowDisplayAffinity(hwnd(q.dialog), &mut affinity) }.is_ok();
+    println!("display affinity: {known} {affinity:#x}");
+    assert!(
+        known && affinity == 0x11,
+        "the question shows in screenshots"
+    );
+    // Everything fits: the buttons inside the window, side by side.
+    let r = window_rect(q.dialog);
+    let buttons = [ID_ALLOW, ID_ALLOW_SESSION, ID_DENY].map(|id| window_rect(q.item(id)));
+    println!(
+        "question {r:?}, buttons {buttons:?}, status {:?}",
+        q.status()
+    );
+    for (i, b) in buttons.iter().enumerate() {
+        assert_eq!(r.intersect(b), Some(*b), "button {i} outside the question");
+        if i > 0 {
+            assert!(buttons[i - 1].right() <= b.x, "buttons overlap");
+        }
+    }
+    assert!(
+        q.status()
+            .contains("If you do not answer, Diving denies it in")
+    );
+    let asked = q.answer();
+    let took = started.elapsed();
+    assert_eq!(asked.outcome, Outcome::TimedOut, "after {took:?}");
+    assert!(took >= Duration::from_millis(2500) && took < Duration::from_secs(6));
+    assert!(asked.ignored.is_empty());
+
+    let end = Arc::new(AtomicBool::new(false));
+    let e = end.clone();
+    let q = Asking::start(question(Duration::from_secs(120)), move || {
+        e.load(Ordering::SeqCst)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    end.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    let asked = q.answer();
+    assert_eq!(asked.outcome, Outcome::Ended);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "the question stayed");
+
+    // Asking again and again leaves no window, font or brush behind.
+    let (before, after) = std::thread::spawn(|| {
+        let q = question(Duration::from_secs(60));
+        let once = || assert_eq!(confirm::ask(&q, &|| true).outcome, Outcome::Ended);
+        once();
+        let before = gui_objects();
+        for _ in 0..20 {
+            once();
+        }
+        (before, gui_objects())
+    })
+    .join()
+    .expect("the asking thread");
+    println!("USER and GDI objects: before {before:?}, after 20 questions {after:?}");
+    assert!(after.0 <= before.0 + 2, "USER objects leak");
+    assert!(after.1 <= before.1 + 2, "GDI objects leak");
+}

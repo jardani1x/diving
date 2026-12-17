@@ -56,12 +56,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetDlgItem, GetMessageW, GetWindowRect, HMENU, HWND_MESSAGE, HWND_TOPMOST,
     IDC_ARROW, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
     MoveWindow, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
-    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_QUIT, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WNDPROC,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    PostQuitMessage, QS_ALLINPUT, QS_POINTER, QS_TOUCH, QUEUE_STATUS_FLAGS, RegisterClassExW,
+    RegisterWindowMessageW, SMTO_ABORTIFHUNG, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SendMessageTimeoutW, SendMessageW, SetLayeredWindowAttributes, SetTimer,
+    SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORSTATIC, WM_QUIT, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
@@ -433,7 +434,9 @@ unsafe fn message_loop() {
             let r = MsgWaitForMultipleObjectsEx(
                 handles.as_ref().map(|h| &h[..]),
                 INFINITE,
-                QS_ALLINPUT,
+                // QS_ALLINPUT as the SDK defines it leaves out touch and
+                // pen: a tap on the pill's Stop must wake the loop too.
+                QUEUE_STATUS_FLAGS(QS_ALLINPUT.0 | QS_TOUCH | QS_POINTER),
                 MWMO_INPUTAVAILABLE,
             );
             if wait.is_some() {
@@ -914,9 +917,26 @@ impl State {
 
 /// The primary monitor's work area (without the taskbar) and its DPI.
 fn primary_work_area() -> (Rect, u32) {
+    work_area_near(None)
+}
+
+/// The work area and DPI of the monitor that shows most of `r`, or of the
+/// primary monitor.
+pub(crate) fn work_area_near(r: Option<Rect>) -> (Rect, u32) {
     // SAFETY: plain queries with valid out pointers.
     unsafe {
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mon = match r {
+            Some(r) => MonitorFromRect(
+                &RECT {
+                    left: r.x,
+                    top: r.y,
+                    right: r.right(),
+                    bottom: r.bottom(),
+                },
+                MONITOR_DEFAULTTONEAREST,
+            ),
+            None => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()

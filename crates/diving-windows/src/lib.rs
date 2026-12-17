@@ -8,6 +8,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout))]
 
 pub mod cmdline;
+pub mod confirm_model;
 pub mod coords;
 pub mod overlay;
 pub mod tray_model;
@@ -18,6 +19,8 @@ mod acl;
 mod capture;
 #[cfg(windows)]
 mod clipboard;
+#[cfg(windows)]
+pub mod confirm;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]

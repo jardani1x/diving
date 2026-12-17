@@ -16,8 +16,8 @@ use crate::geometry::{self, Display, ImageMap, Point, Rect};
 use crate::image::{Format, Image};
 use crate::keys::{Combo, Vk};
 use crate::platform::{
-    Activity, ConfirmAnswer, ConfirmRequest, DesktopState, InputEvent, Platform, TreeRequest,
-    WindowId, WindowInfo,
+    Activity, ConfirmAnswer, ConfirmRequest, Confirmed, DesktopState, InputEvent, Platform,
+    TreeRequest, WindowId, WindowInfo,
 };
 use crate::policy::{AppFacts, Decision, ElementFacts, Grants, Intent, Policy};
 use crate::refs::{RefTable, is_ref};
@@ -78,6 +78,15 @@ impl ToolOutput {
 /// Cancels the engine call it is passed to (see [`Engine::call_with`]).
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
+
+/// Two tokens are equal when they are the same token (clones of one).
+impl PartialEq for CancelToken {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CancelToken {}
 
 impl CancelToken {
     pub fn new() -> Self {
@@ -878,16 +887,25 @@ impl Engine {
                     return Ok(false);
                 }
                 let timeout = Duration::from_secs(st.cfg().policy.confirm_timeout_secs);
-                let answer = self.platform.confirm(&ConfirmRequest {
+                let Confirmed { answer, ignored } = self.platform.confirm(&ConfirmRequest {
                     client: st.caller.name.clone(),
                     action: intent.describe(),
                     reasons,
                     timeout,
                     target,
+                    cancel: st.cancel.clone(),
                 });
-                if self.safety.is_stopped() {
+                if !ignored.is_empty() {
+                    let codes: Vec<&str> = ignored.iter().map(|w| w.code()).collect();
+                    cx.reasons.push(format!(
+                        "ignored while asking (not the user's input): {}",
+                        codes.join(", ")
+                    ));
+                }
+                // A stop or a cancel while asking outweighs the answer.
+                if let Some(e) = self.halted(st) {
                     cx.decision = Some("declined");
-                    return Err(stopped_error(&self.safety));
+                    return Err(e);
                 }
                 let declined = |cx: &mut Cx, msg: String| {
                     cx.decision = Some("declined");

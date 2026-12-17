@@ -5,7 +5,7 @@ use crate::image::Rgb;
 use crate::platform::{
     ConfirmAnswer, DesktopState, ElementAction, InputEvent, OcrLine, WindowAction,
 };
-use crate::safety::{Button, SafetyState};
+use crate::safety::{Button, NotTheUser, SafetyState};
 use serde_json::json;
 
 struct T {
@@ -511,6 +511,81 @@ fn risky_clicks_ask_and_respect_the_answer() {
 }
 
 #[test]
+fn a_cancel_while_asking_outweighs_the_answer() {
+    let t = setup();
+    let r = ref_of(
+        &t.ok("find", json!({"name": "send", "all_windows": true}))
+            .text,
+        "Send",
+    );
+    {
+        let mut d = t.fake.desk();
+        d.answers.push_back(ConfirmAnswer::Allow);
+        d.cancel_while_asking = true;
+    }
+    let cancel = CancelToken::new();
+    let out = t.engine.call_with("click", json!({"ref": r}), &cancel);
+    assert!(
+        out.is_error && out.text.contains("cancelled"),
+        "{}",
+        out.text
+    );
+    assert!(t.events().is_empty(), "nothing clicked");
+    let req = t.fake.desk().confirms[0].clone();
+    assert_eq!(
+        req.cancel,
+        Some(cancel),
+        "the question carries the call's cancel"
+    );
+}
+
+#[test]
+fn presses_ignored_while_asking_are_logged() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "ignored", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake.clone(), safety, Config::default(), log);
+    let found = engine.call("find", json!({"name": "send", "all_windows": true}));
+    let r = ref_of(&found.text, "Send");
+    {
+        let mut d = fake.desk();
+        d.answers.push_back(ConfirmAnswer::Deny);
+        d.ignored_presses = vec![NotTheUser::Injected, NotTheUser::Sent];
+    }
+    let out = engine.call("click", json!({"ref": r}));
+    assert!(
+        out.is_error && out.text.contains("declined"),
+        "{}",
+        out.text
+    );
+    let log = std::fs::read_to_string(&path).unwrap();
+    let click: Value = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["tool"] == "click")
+        .unwrap();
+    assert_eq!(click["decision"], "declined");
+    let reasons: Vec<&str> = click["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        reasons.contains(
+            &"ignored while asking (not the user's input): injected_input, sent_to_button"
+        ),
+        "{reasons:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn allow_for_session_belongs_to_one_connection_and_ends_with_it() {
     let dir = std::env::temp_dir().join(format!(
         "diving-engine-test-{}",
@@ -929,7 +1004,7 @@ fn user_takeover_pauses_injected_input() {
     let t = setup();
     t.fake.desk().on_input = Some(Arc::new(|ev, safety| {
         if matches!(ev, InputEvent::MouseMove(_)) {
-            safety.note_user_input(true);
+            safety.note_user_input();
         }
     }));
     let r = ref_of(&t.ok("observe", json!({})).text, "File");
@@ -953,7 +1028,7 @@ fn the_indicator_clears_when_an_action_fails_after_showing_it() {
         let t = setup();
         t.fake.desk().on_input = Some(Arc::new(|ev, safety| {
             if matches!(ev, InputEvent::MouseMove(_)) {
-                safety.note_user_input(true);
+                safety.note_user_input();
             }
         }));
         t
