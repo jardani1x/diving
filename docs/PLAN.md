@@ -233,9 +233,31 @@ on it.
   logged; ending an HTTP session cancels its calls at once instead of
   after rmcp's 5 s drain; stray stdout prints fail clippy; agent names
   cannot fake lines or reorder text.*
-- [ ] **Phase 4: Safety UI.** Tray, pill, highlight, confirmations
+- [x] **Phase 4: Safety UI.** Tray, pill, highlight, confirmations
   with the physical-input check. Exit: CI test that an injected click cannot
   answer a confirmation; manual checklist in `docs/TESTING.md`.
+  *Result (CI run 50018299061, commit 1a27bfa: 31 desktop tests, 5 MCP desktop
+  tests, 126 core tests): agents cannot see or act on Diving's own windows
+  in any Diving process. While an agent acts, a pill names it and its
+  action, with a Stop button, and an outline surrounds the target; both
+  stay out of screenshots and move out of the way of a click. One tray
+  icon per Windows session (the next process takes over) stops every
+  agent, offers Resume while stopped, and opens the logs, the settings and
+  an About box. A confirmation is Diving's own window, and only the user's
+  own click or key press answers it: presses that a program injects,
+  posts or sends are ignored and logged (through `diving mcp`:
+  `an_agent_cannot_answer_its_own_question`), a press before the question
+  has been in front for a second does not count, and a timeout, stop or
+  cancel denies. The tray, the pill and `diving resume` all resume only
+  through the same kind of question, one at a time per session. The
+  manual checklist for what CI cannot check is `docs/TESTING.md`. Review
+  fixes: stops and resumes were missing from the audit log (now recorded
+  once per change by a writer thread, so the keyboard hook never waits
+  for the disk; a second pass on concurrency added the stop already in
+  force when a server starts and the last records before it exits);
+  confirmation timeouts of 1 to 4 s were accepted, though nobody can
+  answer before the question arms (now 5 s at least); the pill's Resume
+  offer was cut from 8 s to 2.5 s when the stopped action ended.*
 - [ ] **Phase 5: agent loop, CLI, setup.** `diving run` with OpenAI-compatible
   (OpenAI, OpenRouter, Ollama, LM Studio, vLLM, Gemini) and Anthropic
   providers; `doctor`, `setup` (backed-up, idempotent client config),

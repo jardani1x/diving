@@ -17,8 +17,8 @@ so check it before relying on it.
 | 1. OS-neutral core: engine, policy, safety, audit, tools, fake desktop | done | CI run 49800343422; 107 core tests at handoff |
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
-| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **in progress**: 4.1 to 4.9 done; next 4.10 (close the phase) | 4.1: `every_diving_process_is_off_limits_in_every_profile`, `another_diving_process_dialog_is_hidden_and_untouchable`. 4.2: `diving_exe_embeds_its_manifest`, `windows_runs_diving_per_monitor_dpi_aware` (CI, commit 36a2b93). Popups: `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`, `windows_excluded_from_capture_are_seen_through`, `a_tooltip_over_an_element_is_not_its_window`, e2e `popups_follow_their_apps_rules` (CI, commit 73b12a4). Indicator: `the_indicator_clears_when_an_action_fails_after_showing_it`. 4.3, 4.5, 4.6 (CI, commit 1d60319, 23 desktop tests): `the_ui_thread_starts_and_stops_without_leaks`, `the_pill_names_the_agent_and_stays_out_of_screenshots`, `the_pill_stop_button_stops_agents`, `the_pill_moves_out_of_the_way_of_a_click`, `the_outline_surrounds_the_target_and_lets_clicks_through`; 8 unit tests in `overlay.rs`. 4.4 (CI, commit e42227f, 27 e2e and 3 MCP desktop tests): `one_tray_icon_per_session_and_the_next_takes_over`, `the_tray_menu_stops_agents`, `the_tray_about_box_says_how_to_stop`, `keys_never_reach_a_diving_window`, `two_diving_processes_share_one_tray_icon_whose_stop_reaches_both`; 6 unit tests in `tray_model.rs`. 4.7 (CI, commits bf97955 and 840db09, 29 e2e and 4 MCP desktop tests, 123 core tests): `a_confirmation_counts_only_the_users_own_press`, `a_question_starts_disarmed_and_ends_by_timeout_or_request`, `an_agent_cannot_answer_its_own_question`; core `only_a_hardware_press_on_the_button_answers_for_the_user`, `a_real_key_press_counts_only_where_the_user_put_the_focus`, `a_press_before_the_question_settled_does_not_count`, `every_refusal_is_explained_without_naming_a_way_around_it`, `a_cancel_while_asking_outweighs_the_answer`, `presses_ignored_while_asking_are_logged`; 8 unit tests in `confirm_model.rs`. 4.8 (CI, commit fd0677a, 31 e2e and 5 MCP desktop tests): `a_resume_question_resumes_only_for_the_user`, `a_resume_question_ends_without_resuming`, `the_tray_menu_stops_agents` and `the_pill_stop_button_stops_agents` (both extended), `diving_resume_asks_and_only_the_user_can_answer`; unit `the_resume_question_defaults_to_staying_stopped`. 4.9: `docs/TESTING.md` |
-| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** (in parallel with 4, §5) | |
+| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | done | CI run 50018299061 (commit 1a27bfa): 31 desktop tests, 5 MCP desktop tests, 126 core tests; summary and review fixes in PLAN.md; manual checklist `docs/TESTING.md` |
+| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** | |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
 Start from the tip of branch `claude/nice-lovelace-8lg66y` (the commit that
@@ -220,7 +220,10 @@ the log shows what an agent would have seen.
    `Origin` rejected.
 9. Windows security boundaries are respected, never bypassed: elevated
    windows (UIPI), the secure desktop, Ctrl+Alt+Del.
-10. Every tool call is audited. Typed text is logged only while
+10. Every tool call is audited, and so is every stop (with its reason) and
+    resume, once per change, by a thread that never holds up the keyboard
+    hook (tests `stops_and_resumes_are_logged`, desktop
+    `diving_stop_ends_a_running_call`). Typed text is logged only while
     `privacy.log_typed_text` is on (the default), and never for password
     fields.
 11. `diving mcp` writes nothing to stdout except the protocol. Clippy denies
@@ -415,18 +418,14 @@ registry: it differs from older releases.
 ## 5. Plan for the remaining work
 
 ```
-(Phases 0-3 done) --+--> Phase 4: safety UI ----------------+
-                    +--> Phase 5: agent loop, CLI, setup ---+--> Phase 6: packaging, docs, review
+(Phases 0-4 done) --> Phase 5: agent loop, CLI, setup --> Phase 6: packaging, docs, review
 ```
 
-- Phases 4 and 5 touch different code (Phase 4: Windows UI in
-  `diving-windows`; Phase 5: `crates/diving`), so two workers can do them at
-  the same time on separate `claude/...` branches. They will both change
-  `crates/diving/src/main.rs`, `Cargo.toml`, `Cargo.lock`, `ci.yml` and
-  `docs/PLAN.md`. Bring the second branch up to date with `git merge`,
-  never a force-push; for a `Cargo.lock` conflict, take either side, run
-  `cargo build`, and commit the result. Within Phase 5, `setup` (5.3) and
-  the providers (5.4) are independent.
+- Within Phase 5, `setup` (5.3) and the providers (5.4) are independent:
+  two workers can do them at the same time on separate `claude/...`
+  branches. Bring the second branch up to date with `git merge`, never a
+  force-push; for a `Cargo.lock` conflict, take either side, run
+  `cargo build`, and commit the result.
 - Phase 6 needs all the others.
 - Give one phase to one worker at a time. Each phase ends with §3.9.
 
@@ -434,24 +433,17 @@ registry: it differs from older releases.
 
 Each step has **Do**, **Verify** and, where needed, **Done when**.
 
-### What later phases build on (from Phase 3)
+### What later phases build on (Phases 3 and 4)
 
 - Every agent connection is a `mcp::DivingServer` made by `Hub::connect`,
   and every engine call carries a `Caller`. The confirmation question
-  (4.7) gets `ConfirmRequest.client`, already stripped of control and
+  gets `ConfirmRequest.client`, already stripped of control and
   direction-changing characters and cut to 60 characters
   (`Caller::new`), and shows it as the agent's own claim.
 - New commands go in `crates/diving/src/main.rs`; anything that prints to
   stdout belongs in `control.rs` (the clippy rule in invariant 11).
 - `crates/diving/tests/desktop.rs` is the pattern for MCP-level tests on the
   real desktop: the fixture, a `diving mcp` child, and the rmcp client.
-
-### Phase 4: Safety UI
-
-Exit criterion (PLAN.md): a CI test that an injected click cannot answer a
-confirmation; a manual checklist in `docs/TESTING.md`.
-
-What Phase 4 built (4.3 to 4.8), for its review and for later phases:
 
 - `crates/diving-windows/src/ui.rs`: one UI thread per process
   (`ui::Ui`), started by the first action. Other threads queue a `Command`
@@ -471,13 +463,13 @@ What Phase 4 built (4.3 to 4.8), for its review and for later phases:
   `command()`; `show_menu` builds the menu from the current `TrayView`.
   "Stop all agents" and "Resume agents…" are each grayed when they do not
   apply; `the_tray_menu_stops_agents` checks the exact item list. The
-  window accepts
-  only TaskbarCreated and the icon callback from lower integrity levels;
+  window accepts only TaskbarCreated and the icon callback from lower
+  integrity levels;
   keep it that way (a dialog it opens must not be driven by other
   processes either). `Platform::close` ends the UI (and hands the icon on)
   before the servers exit; a new server mode must call `Engine::close`.
 - The tray window's text says what the process does with the icon
-  (`tray::SHOWING`, `NO_TASKBAR`, `STANDING_BY`): `diving doctor` (5.x)
+  (`tray::SHOWING`, `NO_TASKBAR`, `STANDING_BY`): `diving doctor` (5.2)
   should report it, since a tray that fails to start is otherwise silent.
 
 - `confirm::ask(&Question, end) -> Asked` shows a question on the calling
@@ -499,13 +491,12 @@ What Phase 4 built (4.3 to 4.8), for its review and for later phases:
   `Ui::close` ends.
 - `docs/TESTING.md` is the manual checklist; add a row there for every
   behaviour CI cannot check.
-
-**4.10 Close the phase** (§3.9). Candidates for the review: stops and
-resumes are not audited (wire `AuditLog::event` to the stop's transitions,
-once per change, in every server); `policy.confirm_timeout_secs` accepts
-1 to 4 s, in which nobody can answer (the question arms after a second in
-front); whether `diving resume` started from a terminal comes to the front
-or only flashes (`docs/TESTING.md` 2.5).
+- `SafetyState::set_observer` hears each stop and resume once, in order.
+  It has one slot, which `Engine::new` fills with `audit::stop_recorder`:
+  setting another observer replaces the audit's, so anything else that
+  must follow the stop should poll `SafetyState::is_stopped` or fan out
+  from that one observer. Keep observers quick: the keyboard hook calls
+  `stop` itself.
 
 ### Phase 5: agent loop, CLI commands, setup
 
@@ -576,7 +567,7 @@ Exit criterion (PLAN.md): CI installs the MSI, runs `diving doctor` and an
 MCP session from the installed copy, and uninstalls cleanly.
 
 **6.1 `diving-app`.** A GUI-subsystem launcher for the Start menu. It shows
-the tray from 4.4 (`ui::Ui` with `Settings.tray`; add "Run doctor") without
+the tray (`tray.rs`, started by `ui::Ui` with `Settings.tray`; add "Run doctor") without
 an agent, so the icon is there from login, not only from an agent's first
 call.
 
@@ -636,18 +627,19 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 | Risk | Why it matters | Handling |
 |---|---|---|
 | Agents that also have a general shell can bypass Diving: they can script input themselves, reset the stop event, or read the HTTP token. All of it runs as the same Windows user. | The stop and the policy only govern what agents do through Diving | State the limit plainly in README and SECURITY.md. Users who need the stop to bind should not give a desktop agent an unrestricted shell. Diving never tells agents how to resume (tested). |
-| The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | The decision is `safety::users_press` (unit-tested in core); CI proves that six kinds of program presses are ignored (injected, posted, `BM_CLICK`, posted and sent `WM_COMMAND`, a posted Space); the manual checklist (4.9) proves that the user's own click and keys work |
+| The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | The decision is `safety::users_press` (unit-tested in core); CI proves that six kinds of program presses are ignored (injected, posted, `BM_CLICK`, posted and sent `WM_COMMAND`, a posted Space); the manual checklist (`docs/TESTING.md`) proves that the user's own click and keys work |
 | Assistive input cannot answer a question: the on-screen keyboard and voice control inject input, and UI Automation's Invoke (Narrator's default action) arrives as a sent `BM_CLICK` | Users who rely on them must answer with a real key press (Tab to the button, then Space) or click | Documented in README and `docs/TESTING.md` (1.11, 1.12). Accepting injected input would let any program answer for the user; an opt-in setting for users who need it would have to say so plainly |
 | A stop lasts only while some Diving process runs | If an agent app restarts its `diving mcp` and no other Diving process is running, the new server starts unstopped | Documented in README. A stop kept on disk would bind across restarts; a same-user program could delete it, as it can reset the event today |
 | The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Control and direction-changing characters are replaced and the name is cut to 60 characters (`Caller::new`); the question says "the agent that calls itself ... (a name it chose)" and never uses it as a title (`untrusted_text_cannot_take_over_the_dialog`) |
 | `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later | On older Windows the pill would appear in agent screenshots | Verified on CI that GDI capture omits the window (§4.2). Where the affinity does not take, the window is not marked `uncaptured`, so screenshots mask it as one of Diving's windows (core test `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`) |
 | Clients on older MCP protocol versions | rmcp negotiates, but behaviour differs (initialize handshake, sessions) | Test a client pinned to an older version if rmcp allows it |
+| Whether `diving resume`, started from a terminal, brings its question to the front or only flashes in the taskbar [?] (Windows limits which process may take the foreground) | The user may not see the question at once | It is topmost and arms only once it is in front; `docs/TESTING.md` 2.5 checks it. If it only flashes, consider `AllowSetForegroundWindow` from a process that holds the foreground, or say "click the question" in the command's output |
 | Whether the hooks see keys while an elevated window has focus [?] | Esc Esc might not work over an elevated app | Test on the runner; the tray and pill Stop still work; document |
 | Unsigned binaries | SmartScreen warnings when installing | Document; sign only with a certificate the owner provides |
 | One display at 100 % on the runner | Multi-monitor and high-DPI paths are only unit-tested | The manual checklist; the coordinate maths has unit tests |
 | One shared Engine in HTTP mode | Two HTTP agents share element refs and settings (not grants: those are per connection) | Documented in `http.rs` and the README: one agent per HTTP server; prefer stdio, one process per agent |
 | An HTTP client that disconnects without `DELETE` or a cancel | Its running call goes on until the tool's own limit (the MCP spec says a disconnect is not a cancellation) | The user's stop ends it; tools are bounded in time; revisit if a client is seen doing this |
-| An agent can open Diving's settings file in an editor (`launch` Notepad on `config.toml`, or File > Open) and type a looser policy | The edit takes effect the next time Diving starts [src: `Config::load` runs only in `setup.rs`]; in `autonomous` nothing asks first | Phase 6.7 (safety review): on start, compare the settings with the last ones the user accepted (a hash in the data directory); if the change loosens the policy (profile, lists, `allow_input`, limits), ask with the physical-click dialog from 4.7 before using it, else keep the old settings. Refusing paths in `launch` alone is not enough (File > Open) |
+| An agent can open Diving's settings file in an editor (`launch` Notepad on `config.toml`, or File > Open) and type a looser policy | The edit takes effect the next time Diving starts [src: `Config::load` runs only in `setup.rs`]; in `autonomous` nothing asks first | Phase 6.7 (safety review): on start, compare the settings with the last ones the user accepted (a hash in the data directory); if the change loosens the policy (profile, lists, `allow_input`, limits), ask with the physical-click question (`confirm::ask`) before using it, else keep the old settings. Refusing paths in `launch` alone is not enough (File > Open) |
 | A stuck platform call holds the engine mutex | That agent's later calls wait | UIA calls time out and abandon stuck workers; keep every new platform call bounded in time |
 
 ## 9. Delegation prompts
@@ -680,13 +672,6 @@ add that phase's paragraph.
 >    (at least three concrete weaknesses found and fixed), and report what
 >    you built, how it was verified, what is unverified, and the strongest
 >    remaining risk.
-
-**Phase 4**
-
-> Steps 4.1 to 4.9 are done. All Win32 UI code goes in `crates/diving-windows`;
-> decisions that can be tested without Windows go in `diving-core`. Extend
-> `diving-fixture` with helper modes when a test needs another process to
-> click or type.
 
 **Phase 5**
 
