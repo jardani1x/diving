@@ -17,7 +17,7 @@ so check it before relying on it.
 | 1. OS-neutral core: engine, policy, safety, audit, tools, fake desktop | done | CI run 49800343422; 107 core tests at handoff |
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
-| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **in progress**: 4.1 and 4.2 done, popups closed (below) | 4.1: `every_diving_process_is_off_limits_in_every_profile`, `another_diving_process_dialog_is_hidden_and_untouchable`. 4.2: `diving_exe_embeds_its_manifest`, `windows_runs_diving_per_monitor_dpi_aware` (CI, commit 36a2b93). Popups: `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`, `windows_excluded_from_capture_are_seen_through`, `a_tooltip_over_an_element_is_not_its_window`, e2e `popups_follow_their_apps_rules` (CI, commit 73b12a4). Indicator: `the_indicator_clears_when_an_action_fails_after_showing_it` |
+| 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | **in progress**: 4.1, 4.2, 4.3, 4.5 and 4.6 done; next 4.4 (tray), 4.7, 4.8 | 4.1: `every_diving_process_is_off_limits_in_every_profile`, `another_diving_process_dialog_is_hidden_and_untouchable`. 4.2: `diving_exe_embeds_its_manifest`, `windows_runs_diving_per_monitor_dpi_aware` (CI, commit 36a2b93). Popups: `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`, `windows_excluded_from_capture_are_seen_through`, `a_tooltip_over_an_element_is_not_its_window`, e2e `popups_follow_their_apps_rules` (CI, commit 73b12a4). Indicator: `the_indicator_clears_when_an_action_fails_after_showing_it`. 4.3, 4.5, 4.6 (CI, commit 1d60319, 23 desktop tests): `the_ui_thread_starts_and_stops_without_leaks`, `the_pill_names_the_agent_and_stays_out_of_screenshots`, `the_pill_stop_button_stops_agents`, `the_pill_moves_out_of_the_way_of_a_click`, `the_outline_surrounds_the_target_and_lets_clicks_through`; 8 unit tests in `overlay.rs` |
 | 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** (in parallel with 4, §5) | |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
@@ -34,7 +34,11 @@ cross-process stop event and actor lease; cancelling a call
 (`Engine::call_with` with a `CancelToken`). `diving.exe` embeds its
 manifest (Common Controls 6, per-monitor DPI v2, `asInvoker`), checked at
 run time on CI. Popups (untitled tool windows such as drop-down lists) are
-checked and masked like their app (invariant 13).
+checked and masked like their app (invariant 13). While an agent acts, the
+activity pill shows "<agent>: <action>" with a Stop button at the top
+centre of the primary screen (lingering 2.5 s after the last action), and an
+outline surrounds the target; both are left out of screenshots and never
+block a click (invariant 14).
 
 Agents connect over MCP [CI]: `diving mcp` (stdio, one process per agent)
 and `diving serve` (Streamable HTTP on loopback, bearer token, `Host` and
@@ -89,6 +93,7 @@ crates/diving-core/        OS-neutral; #![forbid(unsafe_code)]; no OS calls
                            ConfirmAnswer, Activity
   src/fake.rs              FakePlatform and FakeDesktop::demo() for tests and --fake
   src/error.rs             ErrorCode, ToolError, recovery texts
+  src/text.rs              one_line, one_line_cut: untrusted text made safe to show
   src/tree.rs refs.rs geometry.rs image.rs keys.rs framework.rs
 crates/diving-windows/     the only crate with unsafe Windows code
   src/platform.rs          WindowsPlatform::new(safety, &config); lazy hook arming;
@@ -98,12 +103,14 @@ crates/diving-windows/     the only crate with unsafe Windows code
   src/hooks.rs             low-level keyboard and mouse hooks: Esc Esc, hotkey, takeover
   src/stop.rs              StopBridge: event Local\Diving.Stop.v1 plus reason text
   src/lease.rs             Lease: mutex Local\Diving.Actor.v1 plus holder info
+  src/ui.rs                the UI thread: activity pill, target outline, clear_pills
+  src/overlay.rs           pure layout and text of the pill and outline (Linux-tested)
   src/capture.rs toplevel.rs process.rs display.rs desktop.rs clipboard.rs
   src/launch.rs ocr.rs shared.rs util.rs
   src/cmdline.rs coords.rs pure helpers, tested on Linux too
   src/bin/probe.rs         Phase 0 desktop probe
   src/bin/fixture.rs       test app (a form) and helper modes that act as "another process"
-  tests/e2e.rs             17 desktop tests (#[ignore]; run on the CI runner)
+  tests/e2e.rs             23 desktop tests (#[ignore]; run on the CI runner)
   src/acl.rs               restrict_to_current_user (the HTTP token file's DACL)
 crates/diving/             the `diving` binary
   src/main.rs              clap commands mcp, serve, stop, status; stdio serving
@@ -160,9 +167,9 @@ the log shows what an agent would have seen.
 
 1. Password fields: their value is never read, returned or logged; their
    pixels are masked in screenshots and before OCR; `read` refuses them.
-2. A stop (Esc Esc, the hotkey, `diving stop`, later the tray and the pill)
-   refuses every tool except `status` in every Diving process, and releases
-   held keys and buttons.
+2. A stop (Esc Esc, the hotkey, `diving stop`, the pill's Stop button,
+   later the tray) refuses every tool except `status` in every Diving
+   process, and releases held keys and buttons.
 3. Diving's own input is tagged with `INPUT_TAG` and never triggers the stop
    or a takeover. Any other input does, whether physical or injected by
    another program.
@@ -198,6 +205,13 @@ the log shows what an agent would have seen.
     display affinity) are skipped by masking: the image shows what is
     behind them. Before this, a click over a private app's drop-down list
     skipped the deny list, and the list was not masked.
+14. Diving's overlays never hide a target or catch a click. Before a hit
+    test (`window_at`, `element_at`) or pointer input, every visible Diving
+    pill in the way, in any Diving process, is asked to move
+    (`ui::clear_pills`, the registered message `Diving.Pill.Avoid.v1`) and
+    the call waits until it has; the outline is click-through (layered and
+    transparent) and lies outside its target. Without this, invariant 7
+    would refuse a click under a pill.
 
 ### 3.5 Code conventions
 
@@ -273,6 +287,15 @@ and report instead of working around it.
 - A console program started through ShellExecute opens a terminal window.
   GUI programs (the fixture, the future `diving-app`) use
   `#![windows_subsystem = "windows"]`.
+- `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` takes on the runner,
+  `GetWindowDisplayAffinity` reports it, and GDI captures of the screen
+  leave the window out: 0 pixels differ with the pill shown and hidden
+  (`the_pill_names_the_agent_and_stays_out_of_screenshots`, commit 1d60319).
+- `WindowFromPoint` goes through `WS_EX_LAYERED | WS_EX_TRANSPARENT`
+  windows, and a click injected by another program (untagged SendInput)
+  presses a button in a `WS_EX_NOACTIVATE` window without activating it.
+- Starting and closing the UI thread 20 times leaves the process's USER and
+  GDI object counts unchanged (4 and 10 on the runner).
 - `CARGO_BIN_EXE_<name>` exists only for binaries of the test's own package
   [src: Cargo]. A test in `crates/diving` cannot use it for
   `diving-fixture`. CI builds every target first (`cargo build --workspace
@@ -377,12 +400,22 @@ Each step has **Do**, **Verify** and, where needed, **Done when**.
 Exit criterion (PLAN.md): a CI test that an injected click cannot answer a
 confirmation; a manual checklist in `docs/TESTING.md`.
 
-**4.3 UI thread.**
-Do: one thread, started on first use, with a message loop that owns the
-tray icon, the pill and the highlight windows. The platform talks to it
-through a channel and a message-only window.
-Verify: a desktop test that starts and stops it repeatedly without leaking
-threads or windows.
+What 4.4, 4.7 and 4.8 build on (from 4.3, 4.5, 4.6):
+
+- `crates/diving-windows/src/ui.rs`: one UI thread per process
+  (`ui::Ui`), started by the first action. Other threads queue a `Command`
+  on a channel and wake it with `WM_WAKE` to a message-only window
+  (`SendMessageTimeoutW`, 500 ms, then a posted wake). Window procedures
+  run re-entrantly (menus and dialogs run their own message loops), so
+  they reach thread state only through `try_borrow` (`STATE`, `AMBIENT`):
+  never hold a borrow across `TrackPopupMenu`, a dialog or `MessageBoxW`.
+- The pill's Stop button calls `SafetyState::stop`; the pill then shows
+  `ui::STOPPED_TEXT` and the button is disabled until the next action.
+  4.8 replaces that spent button with "Resume".
+- Pure layout and text in `overlay.rs` (unit-tested on Linux):
+  `pill_rect`, `outline_bars`, `pill_text` (via `diving_core::text`).
+- `WindowsPlatform` keeps the UI in a `UiSlot`; a failed start is retried
+  no sooner than a minute later and acting goes on without it.
 
 **4.4 Tray icon.**
 Do: `Shell_NotifyIconW` with a menu: Stop all agents; Resume (only while
@@ -394,23 +427,6 @@ stopped.
 Verify: a desktop test with two `diving mcp` processes: one icon (through
 the mutex owner), and "Stop all agents" from the menu, sent as the window
 message the menu sends, stops both.
-
-**4.5 Activity pill.**
-Do: a small, topmost, non-activating tool window at the top centre of the
-primary work area: "<agent>: <action>" and a Stop button. It shows on
-`Platform::show_activity(&Activity::Acting { client, action, target })` and
-hides shortly after `Activity::Idle`. Call
-`SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` so screenshots
-never contain it; if that fails, mask its rectangle in captures.
-Verify: a desktop test that captures the pill's area while it shows and
-finds none of its pixels [?: whether GDI BitBlt honours the affinity; the
-fallback mask covers the case where it does not].
-
-**4.6 Target highlight.**
-Do: a layered, click-through, topmost outline around `target` for
-`ui.highlight_ms`, excluded from capture like the pill.
-Verify: the capture test from 4.5; a click through the outline still
-reaches the fixture.
 
 **4.7 Confirmation dialog.**
 Do: implement `Platform::confirm(&ConfirmRequest)` with
@@ -580,7 +596,7 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 | Agents that also have a general shell can bypass Diving: they can script input themselves, reset the stop event, or read the HTTP token. All of it runs as the same Windows user. | The stop and the policy only govern what agents do through Diving | State the limit plainly in README and SECURITY.md. Users who need the stop to bind should not give a desktop agent an unrestricted shell. Diving never tells agents how to resume (tested). |
 | The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | Keep the check small and unit-tested in core; CI proves injected clicks are refused; the manual checklist proves physical clicks work |
 | The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Control and direction-changing characters are already replaced and the name is cut to 60 characters (`Caller::new`, tested); 4.7 must still label it as the agent's own claim |
-| `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later; its effect on GDI capture is unverified | The pill could appear in agent screenshots | Verify on CI (4.5). If the affinity does not take, the platform does not mark the window `uncaptured`, so masking covers it as one of Diving's windows |
+| `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later | On older Windows the pill would appear in agent screenshots | Verified on CI that GDI capture omits the window (§4.2). Where the affinity does not take, the window is not marked `uncaptured`, so screenshots mask it as one of Diving's windows (core test `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`) |
 | Clients on older MCP protocol versions | rmcp negotiates, but behaviour differs (initialize handshake, sessions) | Test a client pinned to an older version if rmcp allows it |
 | Whether the hooks see keys while an elevated window has focus [?] | Esc Esc might not work over an elevated app | Test on the runner; the tray and pill Stop still work; document |
 | Unsigned binaries | SmartScreen warnings when installing | Document; sign only with a certificate the owner provides |
@@ -622,7 +638,7 @@ add that phase's paragraph.
 
 **Phase 4**
 
-> Steps 4.1 and 4.2 are done. All Win32 UI code goes in `crates/diving-windows`;
+> Steps 4.1, 4.2, 4.3, 4.5 and 4.6 are done. All Win32 UI code goes in `crates/diving-windows`;
 > decisions that can be tested without Windows go in `diving-core`. Extend
 > `diving-fixture` with helper modes when a test needs another process to
 > click or type.
