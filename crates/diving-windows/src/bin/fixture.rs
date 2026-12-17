@@ -3,7 +3,7 @@
 //! `diving stop` command).
 //!
 //! Window mode (default):
-//!   diving-fixture [--title T] [--state FILE] [--topmost] [--exit-after SECS] [extra args...]
+//!   diving-fixture [--title T] [--state FILE] [--topmost] [--popup] [--exit-after SECS] [extra args...]
 //! writes `{"event":"start","args":[...],"pid":N}` to FILE when it starts and
 //! `{"event":"submit",...}` with every field's contents on each Submit
 //! (button, Enter in a one-line field, or UI Automation invoke). Extra
@@ -42,8 +42,8 @@ mod win {
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
-        DEFAULT_GUI_FONT, FW_BOLD, GetStockObject, HBRUSH, OUT_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_HIGHLIGHT, CreateFontW,
+        DEFAULT_CHARSET, DEFAULT_GUI_FONT, FW_BOLD, GetStockObject, HBRUSH, OUT_DEFAULT_PRECIS,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::HiDpi::{
@@ -59,11 +59,11 @@ mod win {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
         ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN, GetDlgItem, GetMessageW,
         GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDOK, IsDialogMessageW,
-        LoadCursorW, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SendMessageW,
-        SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage,
+        LoadCursorW, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE,
+        SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage,
         WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WM_TIMER, WNDCLASSEXW,
-        WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
-        WS_VSCROLL,
+        WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{PCWSTR, w};
 
@@ -233,6 +233,8 @@ mod win {
         title: String,
         state: Option<PathBuf>,
         topmost: bool,
+        /// Also show an untitled tool window, like a drop-down list.
+        popup: bool,
         exit_after: u32,
     }
 
@@ -241,6 +243,7 @@ mod win {
             title: "Diving Fixture".into(),
             state: None,
             topmost: false,
+            popup: false,
             exit_after: 300,
         };
         let mut i = 0;
@@ -260,6 +263,7 @@ mod win {
                     i += 1;
                 }
                 "--topmost" => o.topmost = true,
+                "--popup" => o.popup = true,
                 _ => {} // recorded in the start event only
             }
             i += 1;
@@ -365,6 +369,50 @@ mod win {
                 None,
             )
             .ok()
+        }
+    }
+
+    unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        // SAFETY: default handling for every message.
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    /// An untitled, topmost tool window that does not take the focus (like
+    /// a drop-down list), owned by the form and beside it, filled with the
+    /// highlight colour.
+    unsafe fn popup(owner: HWND, inst: HINSTANCE) -> Option<HWND> {
+        let class = w!("DivingFixturePopup");
+        // SAFETY: registers a class and creates a window on this thread.
+        unsafe {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(popup_proc),
+                hInstance: inst,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                hbrBackground: HBRUSH((COLOR_HIGHLIGHT.0 + 1) as isize as *mut c_void),
+                lpszClassName: class,
+                ..Default::default()
+            };
+            if RegisterClassExW(&wc) == 0 {
+                return None;
+            }
+            let h = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                class,
+                PCWSTR::null(),
+                WS_POPUP,
+                720,
+                120,
+                200,
+                60,
+                Some(owner),
+                None,
+                Some(inst),
+                None,
+            )
+            .ok()?;
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            Some(h)
         }
     }
 
@@ -546,6 +594,10 @@ mod win {
             let _ = SetForegroundWindow(hwnd);
             if let Ok(name) = GetDlgItem(Some(hwnd), ID_NAME) {
                 let _ = SetFocus(Some(name));
+            }
+            if o.popup && popup(hwnd, inst).is_none() {
+                eprintln!("diving-fixture: could not create the popup");
+                return 1;
             }
 
             let mut msg = MSG::default();

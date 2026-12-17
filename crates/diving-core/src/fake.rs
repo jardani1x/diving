@@ -526,7 +526,12 @@ impl Platform for FakePlatform {
             region.h.max(1) as u32,
             Rgb(0, 60, 120),
         );
-        for w in d.windows.iter().rev().filter(|w| !w.info.minimized) {
+        for w in d
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| !w.info.minimized && !w.info.uncaptured)
+        {
             img.fill_rect(w.info.rect.translate(-region.x, -region.y), w.color);
             w.tree.walk(&mut |n, _| {
                 if n.state.password {

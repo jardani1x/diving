@@ -32,6 +32,13 @@ pub struct WindowInfo {
     /// Runs at a higher integrity level than Diving: Windows blocks input
     /// to it (UIPI).
     pub elevated: bool,
+    /// An untitled tool window: a tooltip, a drop-down list, an overlay
+    /// such as Diving's own pill. Agents are not shown popups as windows,
+    /// but acting on one and capturing it follow the rules of its app.
+    pub popup: bool,
+    /// Left out of screen captures (display affinity): a screenshot shows
+    /// what is behind it.
+    pub uncaptured: bool,
 }
 
 /// One injected input event. Points are physical screen pixels.
@@ -209,7 +216,9 @@ pub trait Platform: Send + Sync {
 
     fn displays(&self) -> ToolResult<Vec<Display>>;
 
-    /// Visible top-level windows, topmost first.
+    /// Visible top-level windows, topmost first, popups included: the
+    /// engine decides what agents see, and needs every window to check
+    /// actions and mask captures.
     fn windows(&self) -> ToolResult<Vec<WindowInfo>>;
 
     /// The top-level window at a screen point.

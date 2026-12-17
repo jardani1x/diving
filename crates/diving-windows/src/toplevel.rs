@@ -15,11 +15,11 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WindowFromPoint,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, SwitchToThisWindow, WDA_EXCLUDEFROMCAPTURE,
+    WM_CLOSE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::BOOL;
 
@@ -69,6 +69,14 @@ fn cloaked(h: HWND) -> bool {
     }
 }
 
+/// The window asked to be left out of screen captures (Windows 10 2004+).
+fn uncaptured(h: HWND) -> bool {
+    let mut affinity = 0u32;
+    // SAFETY: valid out pointer; answers for any process's window.
+    unsafe { GetWindowDisplayAffinity(h, &mut affinity) }.is_ok()
+        && affinity == WDA_EXCLUDEFROMCAPTURE.0
+}
+
 fn window_rect(h: HWND) -> Option<Rect> {
     let mut r = RECT::default();
     // SAFETY: valid out pointer.
@@ -114,8 +122,9 @@ pub fn exists(id: WindowId) -> bool {
 }
 
 /// Visible top-level windows, topmost first. Skips cloaked windows (other
-/// virtual desktops, suspended Store apps) and untitled tool windows, but
-/// keeps menus (class `#32768`), which have no title.
+/// virtual desktops, suspended Store apps). Untitled tool windows (tooltips,
+/// drop-down lists, overlays) are marked as popups, except menus (class
+/// `#32768`), which agents use like windows.
 pub fn list(own_pid: u32, own_il: u32) -> ToolResult<Vec<WindowInfo>> {
     let fg = foreground();
     let mut procs: HashMap<u32, (String, bool)> = HashMap::new();
@@ -139,9 +148,7 @@ pub fn list(own_pid: u32, own_il: u32) -> ToolResult<Vec<WindowInfo>> {
         }
         let title = title(h);
         let class_name = class_name(h);
-        if title.is_empty() && ex & WS_EX_TOOLWINDOW.0 != 0 && class_name != "#32768" {
-            continue;
-        }
+        let popup = title.is_empty() && ex & WS_EX_TOOLWINDOW.0 != 0 && class_name != "#32768";
         let pid = pid_of(h);
         let (process, elevated) = procs
             .entry(pid)
@@ -164,6 +171,8 @@ pub fn list(own_pid: u32, own_il: u32) -> ToolResult<Vec<WindowInfo>> {
             foreground: h == fg,
             topmost: ex & WS_EX_TOPMOST.0 != 0,
             elevated,
+            popup,
+            uncaptured: uncaptured(h),
         });
     }
     Ok(out)

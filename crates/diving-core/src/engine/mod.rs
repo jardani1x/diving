@@ -212,6 +212,12 @@ pub(crate) fn app_facts(w: &WindowInfo) -> AppFacts {
     }
 }
 
+/// The windows agents see as windows: popups (tooltips, drop-down lists,
+/// Diving's own overlays) are left out. Checks and masking use them all.
+pub(crate) fn listed(wins: Vec<WindowInfo>) -> Vec<WindowInfo> {
+    wins.into_iter().filter(|w| !w.popup).collect()
+}
+
 pub(crate) fn element_facts(n: &ElementNode) -> ElementFacts {
     ElementFacts {
         role: n.role.name().to_string(),
@@ -524,7 +530,7 @@ impl Engine {
         st: &mut State,
         arg: Option<&str>,
     ) -> ToolResult<WindowInfo> {
-        let wins = self.platform.windows()?;
+        let wins = listed(self.platform.windows()?);
         let Some(a) = arg.map(str::trim).filter(|s| !s.is_empty()) else {
             return wins
                 .iter()
@@ -657,7 +663,9 @@ impl Engine {
         Ok((r, node))
     }
 
-    /// The top-level window an element belongs to.
+    /// The top-level window an element belongs to. When the element names
+    /// no listed window, the guesses skip popups: a tooltip over the
+    /// element is not where it lives.
     pub(crate) fn window_of(&self, node: &ElementNode, wins: &[WindowInfo]) -> Option<WindowInfo> {
         wins.iter()
             .find(|w| w.id == node.window)
@@ -665,10 +673,10 @@ impl Engine {
             .or_else(|| {
                 let id = self.platform.window_at(node.rect.center()).ok().flatten()?;
                 wins.iter()
-                    .find(|w| w.id == id && w.pid == node.pid)
+                    .find(|w| w.id == id && w.pid == node.pid && !w.popup)
                     .cloned()
             })
-            .or_else(|| wins.iter().find(|w| w.pid == node.pid).cloned())
+            .or_else(|| wins.iter().find(|w| w.pid == node.pid && !w.popup).cloned())
     }
 
     pub(crate) fn element_label(r: &str, n: &ElementNode) -> String {
@@ -1156,7 +1164,7 @@ impl Engine {
     ) {
         let mut above: Vec<Rect> = Vec::new();
         let mut hidden: Vec<String> = Vec::new();
-        for w in wins.iter().filter(|w| !w.minimized) {
+        for w in wins.iter().filter(|w| !w.minimized && !w.uncaptured) {
             if self.is_hidden(st, w) {
                 let mut any = false;
                 for part in geometry::subtract_all(w.rect, &above) {
@@ -1183,7 +1191,7 @@ impl Engine {
             return;
         }
         let mut above: Vec<Rect> = Vec::new();
-        for w in wins.iter().filter(|w| !w.minimized) {
+        for w in wins.iter().filter(|w| !w.minimized && !w.uncaptured) {
             if w.foreground {
                 if !w.rect.intersects(&region) || self.is_hidden(st, w) {
                     break;

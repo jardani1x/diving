@@ -1,6 +1,6 @@
 //! Tools that look: observe, screenshot, find, read, windows, status, wait.
 
-use super::{Cx, EncodedImage, Engine, State, ToolOutput, app_facts};
+use super::{Cx, EncodedImage, Engine, State, ToolOutput, app_facts, listed};
 use crate::error::{ErrorCode, ToolError, ToolResult};
 use crate::geometry::{self, Rect};
 use crate::image::Image;
@@ -121,7 +121,7 @@ impl Engine {
         let wins = self.platform.windows()?;
         let others: Vec<String> = wins
             .iter()
-            .filter(|w| w.id != win.id && !w.minimized)
+            .filter(|w| w.id != win.id && !w.minimized && !w.popup)
             .take(8)
             .map(|w| self.window_label(st, w))
             .collect();
@@ -238,7 +238,7 @@ impl Engine {
             self.platform
                 .windows()?
                 .into_iter()
-                .filter(|w| !w.minimized && !self.is_hidden(st, w))
+                .filter(|w| !w.minimized && !w.popup && !self.is_hidden(st, w))
                 .take(12)
                 .collect()
         } else {
@@ -445,7 +445,7 @@ impl Engine {
                 if d.primary { ", primary" } else { "" }
             );
         }
-        let wins = self.platform.windows()?;
+        let wins = listed(self.platform.windows()?);
         let filter = a
             .filter
             .as_deref()

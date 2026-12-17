@@ -1,7 +1,7 @@
 //! Tools that act: click, type, key, scroll, drag, move_mouse, element,
 //! window, launch, clipboard, batch.
 
-use super::{Cx, Engine, Resolved, State, ToolOutput, app_facts, element_facts};
+use super::{Cx, Engine, Resolved, State, ToolOutput, app_facts, element_facts, listed};
 use crate::error::{ErrorCode, ToolError, ToolResult};
 use crate::geometry::{Point, Rect};
 use crate::keys::{self, Combo, Vk};
@@ -886,7 +886,7 @@ impl Engine {
                 if let Some(e) = self.halted(st) {
                     return Err(e);
                 }
-                let wins = self.platform.windows()?;
+                let wins = listed(self.platform.windows()?);
                 let new: Vec<_> = wins.iter().filter(|w| !before.contains(&w.id)).collect();
                 let pick = new
                     .iter()

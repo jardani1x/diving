@@ -104,15 +104,15 @@ impl Rig {
     }
 
     fn with(cfg: Config) -> Rig {
-        Rig::build(cfg, true)
+        Rig::build(cfg, true, &[])
     }
 
     /// A fixture that is not always on top (so other windows can cover it).
     fn plain() -> Rig {
-        Rig::build(config(), false)
+        Rig::build(config(), false, &[])
     }
 
-    fn build(cfg: Config, topmost: bool) -> Rig {
+    fn build(cfg: Config, topmost: bool, extra: &[&str]) -> Rig {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let title = format!("Diving Fixture {}-{n}", std::process::id());
         let state =
@@ -122,6 +122,7 @@ impl Rig {
             .args(["--title", &title, "--state"])
             .arg(&state)
             .args(if topmost { &["--topmost"][..] } else { &[][..] })
+            .args(extra)
             .args(["--exit-after", "120"])
             .spawn()
             .expect("start diving-fixture");
@@ -315,6 +316,50 @@ fn platform_reports_the_desktop() {
 
     let modules = p.process_modules(w.pid);
     assert!(modules.iter().any(|m| m == "user32.dll"), "{modules:?}");
+}
+
+/// An untitled tool window (the fixture's drop-down-like popup) is a popup:
+/// the platform lists it, agents are not shown it as a window, and acting
+/// on it and capturing it follow its app's rules (on the deny list here).
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn popups_follow_their_apps_rules() {
+    let mut cfg = config();
+    cfg.apps.deny.push("diving-fixture.exe".into());
+    let rig = Rig::build(cfg, true, &["--popup"]);
+    let p = &rig.platform;
+    let popup = wait_for(Duration::from_secs(5), || {
+        p.windows()
+            .ok()?
+            .into_iter()
+            .find(|w| w.pid == rig.fixture.id() && w.popup)
+    })
+    .expect("the fixture's popup is listed, marked as a popup");
+    println!("popup: {popup:?}");
+    assert!(popup.title.is_empty());
+    assert!(!popup.uncaptured);
+    let c = popup.rect.center();
+    assert_eq!(p.window_at(c).expect("window_at"), Some(popup.id));
+
+    let listed = rig.ok("windows", json!({})).text;
+    assert_eq!(
+        listed.matches("(private: diving-fixture.exe)").count(),
+        1,
+        "{listed}"
+    );
+    let r = popup.rect;
+    let shot = rig.ok(
+        "screenshot",
+        json!({"region": {"x": r.x, "y": r.y, "width": r.w, "height": r.h}}),
+    );
+    assert!(
+        shot.text
+            .contains("blacked out private apps: diving-fixture.exe"),
+        "{}",
+        shot.text
+    );
+    let msg = rig.err("click", json!({"x": c.x, "y": c.y, "space": "screen"}));
+    assert!(msg.contains("deny list"), "{msg}");
 }
 
 #[test]

@@ -212,6 +212,180 @@ fn another_diving_process_dialog_is_hidden_and_untouchable() {
     assert!(t.events().is_empty(), "no input reached the dialog");
 }
 
+/// Untitled tool windows (tooltips, drop-down lists, Diving's own pill)
+/// are popups: agents are not shown them as windows, but acting on them
+/// and capturing them follow the rules of the app they belong to.
+#[test]
+fn popups_are_kept_from_agents_but_checked_and_masked_like_their_app() {
+    let mut desk = FakeDesktop::demo();
+    let pid_of = |d: &FakeDesktop, process: &str| {
+        d.windows
+            .iter()
+            .find(|w| w.info.process == process)
+            .map(|w| w.info.pid)
+            .unwrap()
+    };
+    let (keepass, notepad) = (pid_of(&desk, "KeePass.exe"), pid_of(&desk, "notepad.exe"));
+    let popup = |pid: u32, process: &str, class: &str, rect: Rect| WindowInfo {
+        class_name: class.into(),
+        pid,
+        process: process.into(),
+        rect,
+        topmost: true,
+        popup: true,
+        ..Default::default()
+    };
+    // A password manager's drop-down list over Notepad.
+    let list = Rect::new(300, 200, 200, 120);
+    desk.add_window(
+        popup(keepass, "KeePass.exe", "ComboLBox", list),
+        el(Role::List, "", list),
+        Rgb(201, 13, 77),
+        true,
+    );
+    // The pill of another Diving process.
+    let pill = Rect::new(700, 300, 300, 40);
+    desk.add_window(
+        popup(9002, "diving.exe", "Diving.Pill", pill),
+        with_children(
+            el(Role::Pane, "", pill),
+            vec![el(Role::Button, "Stop", Rect::new(940, 305, 50, 30))],
+        ),
+        Rgb(13, 201, 77),
+        true,
+    );
+    // A tooltip of Notepad.
+    let tip = Rect::new(120, 500, 160, 24);
+    desk.add_window(
+        popup(notepad, "notepad.exe", "tooltips_class32", tip),
+        el(Role::ToolTip, "Bold", tip),
+        Rgb(77, 13, 201),
+        true,
+    );
+    let t = setup_with(Config::default(), desk);
+
+    let listed = t.ok("windows", json!({})).text;
+    assert_eq!(
+        listed.matches("(private: KeePass.exe)").count(),
+        1,
+        "{listed}"
+    );
+    assert_eq!(listed.matches("(notepad.exe)").count(), 1, "{listed}");
+    assert!(!listed.contains("diving.exe"), "{listed}");
+    let found = t
+        .engine
+        .call("find", json!({"name": "Bold", "all_windows": true}));
+    assert!(!found.text.contains("tooltip"), "{}", found.text);
+
+    let out = t.ok("screenshot", json!({}));
+    let (_, _, px) = decode_png(&out.image.expect("image"));
+    let count = |c: Rgb| px.iter().filter(|p| **p == [c.0, c.1, c.2]).count();
+    assert_eq!(
+        count(Rgb(201, 13, 77)),
+        0,
+        "the private drop-down is visible"
+    );
+    assert_eq!(count(Rgb(13, 201, 77)), 0, "Diving's pill is visible");
+    assert!(
+        count(Rgb(77, 13, 201)) > 100,
+        "an ordinary popup stays visible"
+    );
+
+    let msg = t.err("click", json!({"x": 400, "y": 260, "space": "screen"}));
+    assert!(msg.contains("deny list"), "{msg}");
+    let msg = t.err("click", json!({"x": 965, "y": 320, "space": "screen"}));
+    assert!(msg.contains("Diving's own windows"), "{msg}");
+    assert!(t.events().is_empty(), "no input reached a popup");
+}
+
+/// An element whose window is unknown belongs to its app's main window,
+/// never to a tooltip that happens to cover it.
+#[test]
+fn a_tooltip_over_an_element_is_not_its_window() {
+    let mut desk = FakeDesktop::demo();
+    let h = desk.handle_of("File").unwrap();
+    let notepad = desk
+        .windows
+        .iter()
+        .find(|w| w.info.process == "notepad.exe")
+        .map(|w| w.info.pid)
+        .unwrap();
+    let tip = Rect::new(100, 105, 60, 30);
+    desk.add_window(
+        WindowInfo {
+            class_name: "tooltips_class32".into(),
+            pid: notepad,
+            process: "notepad.exe".into(),
+            rect: tip,
+            topmost: true,
+            popup: true,
+            ..Default::default()
+        },
+        el(Role::ToolTip, "Open the File menu", tip),
+        Rgb(77, 13, 201),
+        true,
+    );
+    let t = setup_with(Config::default(), desk);
+    let r = ref_of(&t.ok("observe", json!({})).text, "File");
+    let file = {
+        let mut d = t.fake.desk();
+        let n = d.node_mut(h).unwrap();
+        n.window = 0xdead; // UI Automation named no window we know
+        n.rect
+    };
+    t.ok("click", json!({"ref": r}));
+    let at = t.events().iter().find_map(|e| match e {
+        InputEvent::MouseButton { down: true, at, .. } => Some(*at),
+        _ => None,
+    });
+    assert_eq!(at, Some(file.center()), "clicked the middle of File");
+}
+
+/// A window excluded from capture (as Diving's pill and highlight are) is
+/// not in the screenshot: what is behind it shows, so it is neither masked
+/// nor allowed to shield a private window behind it from the mask.
+#[test]
+fn windows_excluded_from_capture_are_seen_through() {
+    let mut desk = FakeDesktop::demo();
+    // Over the desktop background and KeePass (private), above Mail.
+    let pill = Rect::new(1100, 100, 400, 60);
+    desk.add_window(
+        WindowInfo {
+            class_name: "Diving.Pill".into(),
+            pid: 9003,
+            process: "diving.exe".into(),
+            rect: pill,
+            topmost: true,
+            popup: true,
+            uncaptured: true,
+            ..Default::default()
+        },
+        el(Role::Pane, "", pill),
+        Rgb(250, 0, 250),
+        true,
+    );
+    let t = setup_with(Config::default(), desk);
+    let out = t.ok(
+        "screenshot",
+        json!({"region": {"x": 1100, "y": 80, "width": 400, "height": 80}}),
+    );
+    let (w, h, px) = decode_png(&out.image.expect("image"));
+    assert_eq!((w, h), (400, 80));
+    let at = |x: i32, y: i32| px[((y - 80) as u32 * w + (x - 1100) as u32) as usize];
+    assert_eq!(
+        at(1175, 130),
+        [0, 60, 120],
+        "the background behind the pill"
+    );
+    let keepass = at(1375, 130);
+    assert!(
+        keepass == [40, 40, 40] || keepass == [96, 96, 96],
+        "KeePass behind the pill must stay masked: {keepass:?}"
+    );
+    assert!(!px.contains(&[20, 90, 40]), "KeePass pixels visible");
+    assert!(!px.contains(&[250, 0, 250]), "the pill was captured");
+}
+
 #[test]
 fn screenshot_is_scaled_and_masks_private_content() {
     let t = setup();
