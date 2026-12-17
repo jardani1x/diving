@@ -115,6 +115,8 @@ pub(crate) struct State {
     pub caller: Caller,
     /// The running call's cancellation, if its caller can cancel it.
     pub cancel: Option<CancelToken>,
+    /// The indicator shows an action that has not finished.
+    pub acting: bool,
 }
 
 impl State {
@@ -276,6 +278,7 @@ impl Engine {
                 frameworks: HashMap::new(),
                 caller: Caller::new("agent", 0),
                 cancel: None,
+                acting: false,
             }),
             grants: Mutex::new(Grants::default()),
         }
@@ -359,6 +362,11 @@ impl Engine {
         st.cancel = Some(cancel.clone());
         let out = self.audited(st, tool, args, 0);
         st.cancel = None;
+        // An action that failed after it was shown must not stay on the
+        // indicator.
+        if std::mem::take(&mut st.acting) {
+            self.platform.show_activity(&Activity::Idle);
+        }
         out
     }
 
@@ -941,7 +949,8 @@ impl Engine {
     }
 
     /// Show the action on the indicator and outline the target first.
-    pub(crate) fn announce(&self, st: &State, action: &str, target: Option<Rect>) {
+    pub(crate) fn announce(&self, st: &mut State, action: &str, target: Option<Rect>) {
+        st.acting = true;
         self.platform.show_activity(&Activity::Acting {
             client: st.caller.name.clone(),
             action: action.to_string(),
@@ -1285,6 +1294,7 @@ impl Engine {
         if !settle.is_zero() {
             self.platform.sleep(settle);
         }
+        st.acting = false;
         self.platform.show_activity(&Activity::Idle);
         if let Ok(wins) = self.platform.windows()
             && let Some(fg) = wins.iter().find(|w| w.foreground)

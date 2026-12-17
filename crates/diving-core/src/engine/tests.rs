@@ -773,6 +773,46 @@ fn user_takeover_pauses_injected_input() {
 }
 
 #[test]
+fn the_indicator_clears_when_an_action_fails_after_showing_it() {
+    // The user takes the mouse back as soon as Diving moves it.
+    let takeover = || {
+        let t = setup();
+        t.fake.desk().on_input = Some(Arc::new(|ev, safety| {
+            if matches!(ev, InputEvent::MouseMove(_)) {
+                safety.note_user_input(true);
+            }
+        }));
+        t
+    };
+    let acting = |a: &Activity| match a {
+        Activity::Acting { action, .. } => action.split(' ').next().unwrap_or("").to_string(),
+        Activity::Idle => "idle".to_string(),
+    };
+
+    let t = takeover();
+    let r = ref_of(&t.ok("observe", json!({})).text, "File");
+    let msg = t.err("click", json!({"ref": r}));
+    assert!(msg.contains("user_active"), "{msg}");
+    let shown: Vec<String> = t.fake.desk().activity.iter().map(acting).collect();
+    assert_eq!(shown, ["click", "idle"]);
+
+    // In a batch, the step that succeeded clears it itself, and the step
+    // that failed is cleared once, at the end.
+    let t = takeover();
+    let r = ref_of(&t.ok("observe", json!({})).text, "File");
+    let out = t.engine.call(
+        "batch",
+        json!({"steps": [
+            {"tool": "key", "args": {"keys": "a"}},
+            {"tool": "click", "args": {"ref": r}},
+        ]}),
+    );
+    assert!(out.text.contains("user_active"), "{}", out.text);
+    let shown: Vec<String> = t.fake.desk().activity.iter().map(acting).collect();
+    assert_eq!(shown, ["press", "idle", "click", "idle"]);
+}
+
+#[test]
 fn profiles_dry_run_and_limits() {
     let mut cfg = Config::default();
     cfg.policy.profile = Profile::Observe;
