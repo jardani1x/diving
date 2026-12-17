@@ -1,6 +1,7 @@
 //! The commands for a terminal, the only code that prints to stdout:
 //! `diving stop`, `resume` and `status` (the shared stop), `diving call` and
-//! `tools` (the tools without MCP), `diving config` and `diving doctor`.
+//! `tools` (the tools without MCP), `diving config`, `diving doctor` and
+//! `diving setup` (agent apps' settings).
 //!
 //! `diving resume` does not resume by itself: it shows Diving's question,
 //! and only the user's own click or key press on its Resume button resumes
@@ -10,7 +11,7 @@
 #![allow(clippy::print_stdout)]
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use diving_core::config::{Config, Paths};
 use diving_core::{CancelToken, Engine, ToolOutput};
 use serde_json::{Map, Value};
 
+use crate::clients::{self, ClientId, Kind, Op, Outcome};
 use crate::doctor::{Check, Status};
 use crate::setup::{self, ServeOpts};
 
@@ -441,4 +443,247 @@ pub fn resume(_timeout: Duration) -> ExitCode {
 pub fn status() -> ExitCode {
     eprintln!("diving: `diving status` works on Windows only");
     ExitCode::from(2)
+}
+
+pub struct SetupArgs {
+    pub app: Option<ClientId>,
+    pub list: bool,
+    pub remove: bool,
+    pub dry_run: bool,
+    pub file: Option<PathBuf>,
+    pub exe: Option<PathBuf>,
+}
+
+/// `diving setup`: exits with 0 when the app's settings are as asked (or
+/// it printed what to do), 1 when they could not be changed, 2 for wrong
+/// arguments.
+pub fn setup(a: &SetupArgs) -> ExitCode {
+    let exe = match setup_exe(a.exe.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let env = clients::Env::current();
+    if a.list {
+        setup_list(&env, &exe);
+        return ExitCode::SUCCESS;
+    }
+    let Some(id) = a.app else {
+        eprintln!("diving: name an agent app, or use --list");
+        return ExitCode::from(2);
+    };
+    let client = clients::client(id);
+    let entry = clients::Entry::for_exe(&exe);
+    let op = if a.remove {
+        Op::Remove
+    } else {
+        Op::Add(&entry)
+    };
+    if !a.remove && clients::in_build_folder(&exe) {
+        eprintln!(
+            "Note: {} is in a Cargo build folder. {} will start that file, so rebuilding or cleaning breaks it: install Diving and run this from the installed diving.exe, or choose one with --exe.",
+            exe.display(),
+            client.name
+        );
+    }
+    let file = match (client.kind, a.file.as_deref()) {
+        (Kind::Command, Some(_)) => {
+            eprintln!(
+                "diving: {} keeps its own settings, so --file does not apply",
+                client.name
+            );
+            return ExitCode::from(2);
+        }
+        (Kind::Command, None) => {
+            setup_by_command(client.name, &entry, a.remove);
+            return ExitCode::SUCCESS;
+        }
+        (Kind::Paste, None) => {
+            setup_by_hand(client.name, &entry, a.remove);
+            return ExitCode::SUCCESS;
+        }
+        (_, Some(f)) => f.to_path_buf(),
+        (_, None) => match clients::location(id, &env) {
+            Some(loc) if loc.app_dir.is_dir() => loc.file,
+            Some(loc) if a.remove => {
+                println!(
+                    "Diving is not in {}'s settings ({} does not exist): nothing to remove.",
+                    client.name,
+                    loc.app_dir.display()
+                );
+                return ExitCode::SUCCESS;
+            }
+            Some(loc) => {
+                eprintln!(
+                    "diving: {} has not run for this user ({} does not exist). Install it and start it once, then run this again, or give its settings file with --file.",
+                    client.name,
+                    loc.app_dir.display()
+                );
+                return ExitCode::from(1);
+            }
+            None if id == ClientId::McpJson => {
+                eprintln!("diving: give the file to change: diving setup mcp-json --file FILE");
+                return ExitCode::from(2);
+            }
+            None => {
+                eprintln!(
+                    "diving: cannot tell where {} keeps its settings (APPDATA or USERPROFILE is not set): give the file with --file",
+                    client.name
+                );
+                return ExitCode::from(1);
+            }
+        },
+    };
+    let kind = match client.kind {
+        Kind::Toml => Kind::Toml,
+        _ => Kind::Json,
+    };
+    let shown = file.display();
+    match clients::apply(kind, &file, op, a.dry_run) {
+        Ok(Outcome::Unchanged) if a.remove => {
+            println!(
+                "Diving is not in {}'s settings ({shown}): nothing to remove.",
+                client.name
+            );
+        }
+        Ok(Outcome::Unchanged) => {
+            println!(
+                "{} already starts Diving ({shown}): nothing to change.",
+                capitalized(client.name)
+            );
+        }
+        Ok(Outcome::WouldChange { diff }) => {
+            print!("{diff}");
+            println!("Dry run: nothing was written.");
+        }
+        Ok(Outcome::Written { backup }) => {
+            if a.remove {
+                println!("Removed Diving from {}'s settings: {shown}", client.name);
+            } else {
+                println!("Added Diving to {}'s settings: {shown}", client.name);
+            }
+            if let Some(b) = backup {
+                println!("The previous file is saved as {}", b.display());
+            }
+            if client.cli {
+                println!("New {} sessions load the change.", client.name);
+            } else {
+                println!("Restart {} so that it loads the change.", client.name);
+            }
+        }
+        Err(e) => {
+            eprintln!("diving: cannot change {shown}: {e}.");
+            if e.contains("comments") && !a.remove {
+                eprintln!(
+                    "Add this inside its \"mcpServers\" object by hand (with a comma after the entry before it):\n{}",
+                    entry.snippet()
+                );
+            } else if e.contains("not valid") {
+                eprintln!(
+                    "Fix the file, or move it away so that Diving starts a new one, then run this again."
+                );
+            }
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn capitalized(name: &str) -> String {
+    let mut c = name.chars();
+    match c.next() {
+        Some(first) => first.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+fn setup_exe(given: Option<&Path>) -> Result<PathBuf, String> {
+    match given {
+        Some(p) => {
+            let abs = std::path::absolute(p).map_err(|e| format!("--exe {}: {e}", p.display()))?;
+            if abs.is_file() {
+                Ok(abs)
+            } else {
+                Err(format!("--exe {}: there is no such file", abs.display()))
+            }
+        }
+        None => std::env::current_exe()
+            .map_err(|e| format!("cannot tell where diving.exe is ({e}): give it with --exe")),
+    }
+}
+
+fn setup_list(env: &clients::Env, exe: &Path) {
+    println!("Agent apps that `diving setup APP` knows:");
+    let starts = exe.display().to_string();
+    for c in &clients::CLIENTS {
+        let state = match c.kind {
+            Kind::Command => "shows its own command to run".to_string(),
+            Kind::Paste => "shows what to paste in it (or edits --file)".to_string(),
+            _ => match clients::app_status(c.id, env) {
+                None if c.id == ClientId::McpJson => {
+                    "edits the mcp.json given with --file (Cursor's notation)".to_string()
+                }
+                None => "cannot tell where its settings are: use --file".to_string(),
+                Some((loc, status)) => {
+                    let file = loc.file.display();
+                    match status {
+                        clients::Status::NotInstalled => {
+                            format!("not installed ({} does not exist)", loc.app_dir.display())
+                        }
+                        clients::Status::NotSetUp => format!("not set up: {file}"),
+                        clients::Status::SetUp { command } if command == starts => {
+                            format!("set up: {file}")
+                        }
+                        clients::Status::SetUp { command } if Path::new(&command).is_file() => {
+                            format!("set up, starting another diving.exe ({command}): {file}")
+                        }
+                        clients::Status::SetUp { command } => {
+                            format!("set up, but {command} does not exist: {file}")
+                        }
+                        clients::Status::Unreadable(e) => format!("cannot read {file}: {e}"),
+                    }
+                }
+            },
+        };
+        let name = if c.id == ClientId::McpJson {
+            "other apps"
+        } else {
+            c.name
+        };
+        println!("  {:<15} {:<15} {state}", c.id.as_str(), name);
+    }
+}
+
+fn setup_by_command(name: &str, entry: &clients::Entry, remove: bool) {
+    if remove {
+        println!("{name} removes servers with its own command. Run this in a terminal:");
+        println!("  claude mcp remove {} --scope user", clients::NAME);
+    } else {
+        println!("{name} adds servers with its own command. Run this in a terminal:");
+        println!(
+            "  claude mcp add --scope user {} -- {}",
+            clients::NAME,
+            entry.command_line()
+        );
+    }
+}
+
+fn setup_by_hand(name: &str, entry: &clients::Entry, remove: bool) {
+    let open = format!(
+        "In {name}, switch to the Program tab in the right-hand sidebar and click Install > Edit mcp.json"
+    );
+    if remove {
+        println!(
+            "{open}, then delete the \"{}\" entry. (Or give the file with --file, and Diving removes it.)",
+            clients::NAME
+        );
+    } else {
+        println!(
+            "{open}, then add this inside \"mcpServers\" (with a comma after the entry before it):"
+        );
+        println!("{}", entry.snippet());
+        println!("(Or give the file with --file, and Diving edits it.)");
+    }
 }

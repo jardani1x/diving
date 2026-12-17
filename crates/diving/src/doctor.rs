@@ -15,6 +15,7 @@ use diving_core::platform::{DesktopState, Platform};
 use diving_core::safety::SafetyState;
 use serde_json::{Value, json};
 
+use crate::clients;
 use crate::setup::ServeOpts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +103,7 @@ pub fn run(opts: &ServeOpts) -> Vec<Check> {
     let config = settings(&paths, opts.config.as_deref(), &mut out);
     audit_log(&paths.logs_dir(), &mut out);
     stop_keys(&config, &mut out);
+    agent_apps(&clients::Env::current(), &mut out);
     let safety = Arc::new(SafetyState::new());
     if opts.fake {
         let fake = diving_core::fake::FakePlatform::demo(safety);
@@ -187,6 +189,48 @@ fn audit_log(dir: &Path, out: &mut Vec<Check>) {
             format!("cannot write to {}: {e}", dir.display()),
             "Diving does not act without its audit log. Make sure your account can write to that folder, or set the DIVING_HOME environment variable to a folder it can write to.",
         ),
+    });
+}
+
+/// Which agent apps start Diving, by their settings files. Claude Code and
+/// LM Studio keep lists that Diving does not read.
+fn agent_apps(env: &clients::Env, out: &mut Vec<Check>) {
+    let mut set_up = Vec::new();
+    let mut gone = Vec::new();
+    let mut unreadable = Vec::new();
+    for c in &clients::CLIENTS {
+        match clients::app_status(c.id, env) {
+            Some((_, clients::Status::SetUp { command })) => {
+                if Path::new(&command).is_file() {
+                    set_up.push(c.name);
+                } else {
+                    gone.push(format!("{} starts {command}, which does not exist", c.name));
+                }
+            }
+            Some((loc, clients::Status::Unreadable(e))) => unreadable.push(format!(
+                "{}'s settings cannot be read ({}: {e})",
+                c.name,
+                loc.file.display()
+            )),
+            _ => {}
+        }
+    }
+    if !unreadable.is_empty() {
+        out.push(Check::note("agent app settings", unreadable.join("; ")));
+    }
+    out.push(if !gone.is_empty() {
+        Check::warn(
+            "agent apps",
+            gone.join("; "),
+            "Run `diving setup APP` again for each, from the diving.exe that agents should start (`diving setup --list` names the apps).",
+        )
+    } else if set_up.is_empty() {
+        Check::note(
+            "agent apps",
+            "no agent app's settings start Diving yet: `diving setup --list` shows the apps and how to add it",
+        )
+    } else {
+        Check::ok("agent apps", format!("set up in {}", set_up.join(", ")))
     });
 }
 

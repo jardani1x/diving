@@ -263,6 +263,13 @@ on it.
   providers; `doctor`, `setup` (backed-up, idempotent client config),
   `logs`/`report`, CLI one-shots. Exit: provider tests against a local mock
   server; setup tests on fixture config files.
+  *Progress: 5.1 CLI one-shots (CI run 50020163868), 5.2 `diving doctor`
+  (CI run 50022675828: the doctor on the runner's desktop, and a fix found
+  by it: `diving stop` claimed a stop that ended with the command when no
+  Diving process ran), 5.3 `diving setup` (Claude Desktop, Codex CLI,
+  Gemini CLI by file; Claude Code by its command; LM Studio and other
+  mcp.json files by snippet or `--file`) done. Cursor, VS Code and Windsurf
+  wait for their documentation (HANDOFF §8).*
 - [ ] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
   uninstall checked on the runner; README, architecture, security, tools,
   configuration, development docs. Exit: CI installs the MSI, runs

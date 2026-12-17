@@ -18,6 +18,7 @@ diving-windows = { path = "crates/diving-windows" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
+toml_edit = "0.25.22"
 thiserror = "2.0.21"
 regex = "1.13.2"
 png = "0.18.1"

@@ -18,7 +18,7 @@ so check it before relying on it.
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
 | 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | done | CI run 50018299061 (commit 1a27bfa): 31 desktop tests, 5 MCP desktop tests, 126 core tests; summary and review fixes in PLAN.md; manual checklist `docs/TESTING.md` |
-| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | **next** | |
+| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | 5.1-5.3 done; **5.4 next** | 5.1: CI run 50020163868 (a68ad06); 5.2: CI run 50022675828 (f1ff32e), `diving doctor` on the runner; 5.3: setup tests on fixture files in `crates/diving/tests/cli.rs` (Linux and Windows) |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
 Start from the tip of branch `claude/nice-lovelace-8lg66y` (the commit that
@@ -66,11 +66,29 @@ stop` stops every agent; `diving resume` asks the user to let them act
 again (exit code 0 if they can, 1 if they stay stopped); `diving status`
 shows the stop and who acts.
 
+Terminal commands [CI]: `diving call` and `diving tools` give the tools
+without MCP (one process per call, so element refs do not carry over);
+`diving config path|check|edit`; `diving doctor` checks the session, DPI
+awareness, the desktop, rights, screens, UI Automation, capture, the hooks
+(by a test input they must see), OCR languages, the stop, the lease, the
+tray and the agent apps' settings, says how to fix each problem, has
+`--json`, and exits with 1 when a check fails. `diving setup <app>` adds
+or removes Diving's entry: Claude Desktop, Codex CLI and Gemini CLI by
+their settings files (a backup first, everything else kept, nothing
+changed on a second run, `--dry-run` shows a diff, JSON with comments is
+refused with the entry to paste); Claude Code by printing its `claude mcp
+add` command; LM Studio by the entry to paste, or `--file`; any other
+`mcp.json` in Cursor's notation by `mcp-json --file`.
+
 What does not exist yet, and what that means:
 
 - A stop is not kept once every Diving process has ended: the named stop
   event goes away with its last handle, and a new process starts unstopped
-  [src: `StopBridge::open` creates the event non-signaled]. See §8.
+  [src: `StopBridge::open` creates the event non-signaled]. `diving stop`
+  opens only an existing event and says there is nothing to stop when none
+  exists [CI: `diving_stop_says_when_there_is_nothing_to_stop`]. See §8.
+- No dedicated `diving setup` entry for Cursor, VS Code or Windsurf: their
+  documentation could not be read from the build environment (see §8).
 
 ## 2. Repository map
 
@@ -418,14 +436,13 @@ registry: it differs from older releases.
 ## 5. Plan for the remaining work
 
 ```
-(Phases 0-4 done) --> Phase 5: agent loop, CLI, setup --> Phase 6: packaging, docs, review
+(Phases 0-4, 5.1-5.3 done) --> 5.4 providers, `diving run` --> 5.5 logs, report --> 5.6 close Phase 5 --> Phase 6
 ```
 
-- Within Phase 5, `setup` (5.3) and the providers (5.4) are independent:
-  two workers can do them at the same time on separate `claude/...`
-  branches. Bring the second branch up to date with `git merge`, never a
-  force-push; for a `Cargo.lock` conflict, take either side, run
-  `cargo build`, and commit the result.
+- 5.4 and 5.5 are independent: two workers can do them at the same time on
+  separate `claude/...` branches. Bring the second branch up to date with
+  `git merge`, never a force-push; for a `Cargo.lock` conflict, take either
+  side, run `cargo build`, and commit the result.
 - Phase 6 needs all the others.
 - Give one phase to one worker at a time. Each phase ends with §3.9.
 
@@ -503,27 +520,27 @@ Each step has **Do**, **Verify** and, where needed, **Done when**.
 Exit criterion (PLAN.md): provider tests against a local mock server; setup
 tests on fixture config files.
 
-**5.1 CLI one-shots.** `diving call <tool> [json]` (prints the text; with
-`--image FILE`, saves the image), `diving tools` (the tool definitions as
-JSON), `diving config path|check|edit`. Verify: Linux tests with `--fake`.
-
-**5.2 `diving doctor`.** Checks: interactive desktop and desktop state, DPI
-awareness, the UIA root, capture, hooks that arm and see a test key, OCR
-languages, a valid config, writable logs, the stop state, the lease holder,
-which clients are set up. Each failure comes with a fix in plain words;
-`--json` output; a non-zero exit code on failure. Verify: run it in the
-Windows CI job.
-
-**5.3 `diving setup <client>`, `--list`, `--remove`, `--dry-run`.** Writes
-the MCP server entry (`diving mcp`) into the client's own configuration:
-Claude Desktop, Claude Code, Cursor, VS Code, Codex CLI, LM Studio, and
-others where useful. Look up each client's current config file location
-and format in its own documentation when implementing [?: they change]. Back
-up the original file first, keep keys you do not know, change nothing on a
-second run, show a diff with `--dry-run`, and never write API keys into
-client configs. Verify: tests on fixture config files in temporary
-directories (new file, existing entries, malformed file with a clear error,
-second run unchanged, removal).
+What 5.4-5.6 build on (5.1-5.3):
+- `control.rs` is the only module that prints to stdout (the crate denies
+  `clippy::print_stdout` elsewhere, because stdout carries MCP in `diving
+  mcp`): new terminal commands print there; their logic lives in a module
+  of its own (`doctor.rs`, `clients.rs`).
+- A new `diving doctor` check is one more `Check` pushed in
+  `doctor::run`; checks that need the desktop go in `doctor::windows` and
+  into the desktop test `diving_doctor_finds_this_desktop_ready`.
+- `clients::CLIENTS` lists each app with the documentation it was checked
+  against. An app joins it only with its own documentation's words for
+  the file's place and format. `clients::apply` does the backup, the
+  atomic replace (through symbolic links) and the dry-run diff
+  (`textdiff::unified`) for any JSON or TOML file.
+- serde_json's `preserve_order` feature is on, for `setup` to keep a
+  settings file's key order: `json!` and every serialized map now keep
+  insertion order rather than sorting keys.
+- The CLI tests' `diving()` helper points `APPDATA` and `USERPROFILE` into
+  the test's own folder and removes `CODEX_HOME`: tests never read or
+  write a real app's settings. Keep new tests that way.
+- Errors must not quote settings files: they can hold API keys (TOML
+  errors give only the line and column; `clients::toml_error`).
 
 **5.4 Providers and `diving run "<task>"`.**
 Do, in `crates/diving/src/agent/`: a loop that sends the messages and tool
@@ -629,7 +646,10 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 | Agents that also have a general shell can bypass Diving: they can script input themselves, reset the stop event, or read the HTTP token. All of it runs as the same Windows user. | The stop and the policy only govern what agents do through Diving | State the limit plainly in README and SECURITY.md. Users who need the stop to bind should not give a desktop agent an unrestricted shell. Diving never tells agents how to resume (tested). |
 | The physical-click check cannot be exercised on CI, which has no physical input | It is the core of the confirmation and resume design | The decision is `safety::users_press` (unit-tested in core); CI proves that six kinds of program presses are ignored (injected, posted, `BM_CLICK`, posted and sent `WM_COMMAND`, a posted Space); the manual checklist (`docs/TESTING.md`) proves that the user's own click and keys work |
 | Assistive input cannot answer a question: the on-screen keyboard and voice control inject input, and UI Automation's Invoke (Narrator's default action) arrives as a sent `BM_CLICK` | Users who rely on them must answer with a real key press (Tab to the button, then Space) or click | Documented in README and `docs/TESTING.md` (1.11, 1.12). Accepting injected input would let any program answer for the user; an opt-in setting for users who need it would have to say so plainly |
-| A stop lasts only while some Diving process runs | If an agent app restarts its `diving mcp` and no other Diving process is running, the new server starts unstopped | Documented in README. A stop kept on disk would bind across restarts; a same-user program could delete it, as it can reset the event today |
+| A stop lasts only while some Diving process runs | If an agent app restarts its `diving mcp` and no other Diving process is running, the new server starts unstopped | Documented in README; `diving stop` says there is nothing to stop when no Diving process runs. A stop kept on disk would bind across restarts; a same-user program could delete it, as it can reset the event today |
+| `diving setup` has no entry for Cursor, VS Code or Windsurf | Their documentation hosts (cursor.com, code.visualstudio.com, docs.windsurf.com) did not resolve from the build environment on 2026-12-17, and the plan forbids writing their formats from memory | Cursor's notation is confirmed by LM Studio's documentation, so `diving setup mcp-json --file <its mcp.json>` works for it; VS Code reportedly lists servers under `servers` rather than `mcpServers` [?], so it needs its own kind once its documentation is read. Add each as a `clients::CLIENTS` entry with the quote |
+| Claude Code's servers are changed by its own command, which Diving prints | `diving setup claude-code` writes nothing | Claude Code rewrites `~/.claude.json` while it runs, and its documentation gives `claude mcp add` and `claude mcp remove` for this. Running the command for the user (if `claude` is on PATH) is possible later |
+| Rewriting a JSON settings file normalizes some number forms (such as `1.50` to `1.5`) and string escapes | The rewritten file differs in places the user did not ask to change | The values are equal; `--dry-run` shows every difference before anything is written |
 | The agent's name and screen text appear in dialogs | A client could call itself "Windows Security" to mislead the user | Control and direction-changing characters are replaced and the name is cut to 60 characters (`Caller::new`); the question says "the agent that calls itself ... (a name it chose)" and never uses it as a title (`untrusted_text_cannot_take_over_the_dialog`) |
 | `WDA_EXCLUDEFROMCAPTURE` needs Windows 10 2004 or later | On older Windows the pill would appear in agent screenshots | Verified on CI that GDI capture omits the window (§4.2). Where the affinity does not take, the window is not marked `uncaptured`, so screenshots mask it as one of Diving's windows (core test `popups_are_kept_from_agents_but_checked_and_masked_like_their_app`) |
 | Clients on older MCP protocol versions | rmcp negotiates, but behaviour differs (initialize handshake, sessions) | Test a client pinned to an older version if rmcp allows it |

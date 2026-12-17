@@ -4,11 +4,13 @@
 // commands in `control` print to it.
 #![deny(clippy::print_stdout)]
 
+mod clients;
 mod control;
 mod doctor;
 mod http;
 mod mcp;
 mod setup;
+mod textdiff;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 
+use crate::clients::ClientId;
 use crate::mcp::Hub;
 use crate::setup::ServeOpts;
 
@@ -99,6 +102,33 @@ enum Command {
         #[command(flatten)]
         opts: ServeOpts,
     },
+    /// Add Diving to an agent app's MCP servers, so the app starts
+    /// `diving mcp` (or take it out with --remove). The app's settings file
+    /// is saved next to it first, and nothing else in it changes. Restart
+    /// the app afterwards.
+    Setup {
+        /// The agent app.
+        #[arg(value_enum, required_unless_present = "list")]
+        app: Option<ClientId>,
+        /// List the apps, where each keeps its settings, and whether Diving
+        /// is in them.
+        #[arg(long, conflicts_with_all = ["app", "remove", "dry_run", "file"])]
+        list: bool,
+        /// Take Diving out of the app's settings instead.
+        #[arg(long)]
+        remove: bool,
+        /// Show what would change in the settings file, as a diff, and
+        /// write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// The settings file to change instead of the app's usual one (such
+        /// as a project's own mcp.json).
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// The diving.exe the app should start (default: this one).
+        #[arg(long, value_name = "PATH")]
+        exe: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -133,6 +163,21 @@ fn main() -> ExitCode {
         } => control::call(&tool, &args, image.as_deref(), &opts),
         Command::Tools { list } => control::tools(list),
         Command::Doctor { json, opts } => control::doctor(json, &opts),
+        Command::Setup {
+            app,
+            list,
+            remove,
+            dry_run,
+            file,
+            exe,
+        } => control::setup(&control::SetupArgs {
+            app,
+            list,
+            remove,
+            dry_run,
+            file,
+            exe,
+        }),
         Command::Config { action } => match action {
             ConfigAction::Path => control::config_path(),
             ConfigAction::Check { file } => control::config_check(file.as_deref()),

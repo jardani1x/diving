@@ -89,3 +89,13 @@ question stays open and its status line names what it ignored.
 |---|---|---|
 | 6.1 | Let an agent type into a password field (for example a Windows sign-in prompt of an app) | Diving asks first; screenshots show the field masked; the log has no typed text for it |
 | 6.2 | Take a screenshot with an agent while the bar and the outline show | Neither is in the picture |
+
+## 7. Agent apps
+
+| # | Do | Must happen |
+|---|---|---|
+| 7.1 | With Claude Desktop installed and started once: `diving setup claude-desktop`, then quit Claude Desktop fully and start it again | Claude Desktop starts Diving: asked what tools it has, it lists Diving's (observe, click, type, ...); `claude_desktop_config.json.diving-backup` holds the previous settings |
+| 7.2 | Run the same command again | It says Claude Desktop already starts Diving; the settings file is unchanged |
+| 7.3 | `diving setup claude-desktop --remove`, then restart Claude Desktop | Diving's tools are gone; Claude Desktop's other servers still work |
+| 7.4 | With Codex CLI or Gemini CLI installed: `diving setup codex` (or `gemini`), then start a new session and ask for the tools | The session lists Diving's tools |
+| 7.5 | Run the command that `diving setup claude-code` prints | `claude mcp list` shows `diving`; a new Claude Code session can use its tools |

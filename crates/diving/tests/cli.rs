@@ -1,19 +1,26 @@
 //! The terminal commands that need no desktop: `diving tools`, `diving call
-//! --fake` and `diving config path|check`. They run on Linux and Windows.
+//! --fake`, `diving config path|check`, `diving doctor --fake` and `diving
+//! setup` (on settings files in a temporary folder). They run on Linux and
+//! Windows.
 
 mod common;
 
+use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use common::Home;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+/// Run diving with its files, and the agent apps' settings, under `home`.
 fn diving(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_diving"))
         .args(args)
         .env("DIVING_HOME", home)
+        .env("APPDATA", home.join("roaming"))
+        .env("USERPROFILE", home.join("profile"))
+        .env_remove("CODEX_HOME")
         .output()
         .expect("run diving")
 }
@@ -250,6 +257,7 @@ fn doctor_reports_each_check_and_fails_on_what_breaks_diving() {
         assert_eq!(status_of(&report, name), "ok", "{name}: {report:#}");
     }
     assert_eq!(status_of(&report, "simulated"), "note");
+    assert_eq!(status_of(&report, "agent apps"), "note", "{report:#}");
     assert!(
         !home.0.join("config.toml").exists(),
         "the doctor writes no settings"
@@ -304,4 +312,269 @@ fn doctor_reports_each_check_and_fails_on_what_breaks_diving() {
             && text.contains("1 check failed"),
         "{text}"
     );
+}
+
+/// A stand-in for an installed diving.exe (setup checks that it exists).
+fn installed_exe(home: &Path) -> PathBuf {
+    let exe = home.join("Diving").join("diving.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, "").unwrap();
+    exe
+}
+
+fn json_file(file: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+}
+
+/// The line `diving setup --list` prints for an app.
+fn listed(o: &Output, app: &str) -> String {
+    out(o)
+        .lines()
+        .find(|l| l.trim_start().starts_with(&format!("{app} ")))
+        .unwrap_or_else(|| panic!("{app} is not listed: {}", out(o)))
+        .to_string()
+}
+
+#[test]
+fn setup_adds_diving_once_keeps_the_rest_and_takes_it_out() {
+    let home = Home::new("cli-setup");
+    let exe = installed_exe(&home.0);
+    let exe_s = exe.to_str().unwrap();
+    let setup = |extra: &[&str]| {
+        let mut args = vec!["setup", "claude-desktop", "--exe", exe_s];
+        args.extend_from_slice(extra);
+        diving(&home.0, &args)
+    };
+
+    // The app has not run for this user: an error that says so.
+    let o = setup(&[]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(err(&o).contains("has not run for this user"), "{}", err(&o));
+    let dir = home.0.join("roaming").join("Claude");
+    assert!(!dir.exists(), "nothing was created");
+
+    // Its settings, with a server and a key of their own.
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("claude_desktop_config.json");
+    let original = "{\n  \"mcpServers\": {\n    \"other\": {\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"x\"]\n    }\n  },\n  \"globalShortcut\": \"Ctrl+Space\"\n}\n";
+    fs::write(&file, original).unwrap();
+
+    // A dry run shows the change and writes nothing.
+    let o = setup(&["--dry-run"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("+    \"diving\": {") && out(&o).contains("Dry run: nothing was written."),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+
+    let o = setup(&[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("Added Diving to Claude Desktop's settings")
+            && out(&o).contains("Restart Claude Desktop"),
+        "{}",
+        out(&o)
+    );
+    let backup = dir.join("claude_desktop_config.json.diving-backup");
+    assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    let v = json_file(&file);
+    assert_eq!(
+        v["mcpServers"]["diving"],
+        json!({"command": exe_s, "args": ["mcp"]})
+    );
+    assert_eq!(v["mcpServers"]["other"]["args"], json!(["-y", "x"]));
+    assert_eq!(v["globalShortcut"], "Ctrl+Space");
+    let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["mcpServers", "globalShortcut"], "the order is kept");
+
+    // A second run changes nothing and saves no other copy.
+    let written = fs::read(&file).unwrap();
+    let o = setup(&[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("Claude Desktop already starts Diving"),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(fs::read(&file).unwrap(), written);
+    assert!(
+        !dir.join("claude_desktop_config.json.diving-backup-2")
+            .exists()
+    );
+
+    // The list and the doctor see it.
+    let o = diving(&home.0, &["setup", "--list", "--exe", exe_s]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        listed(&o, "claude-desktop").contains("set up: "),
+        "{}",
+        out(&o)
+    );
+    assert!(
+        listed(&o, "gemini").contains("not installed"),
+        "{}",
+        out(&o)
+    );
+    assert!(listed(&o, "claude-code").contains("command"), "{}", out(&o));
+    let (_, report) = doctor(&home.0);
+    assert_eq!(status_of(&report, "agent apps"), "ok", "{report:#}");
+
+    // When the program it starts is gone, the doctor warns.
+    fs::remove_file(&exe).unwrap();
+    let (code, report) = doctor(&home.0);
+    assert_eq!(code, Some(0), "a warning, not a failure: {report:#}");
+    assert_eq!(status_of(&report, "agent apps"), "warn", "{report:#}");
+    fs::write(&exe, "").unwrap();
+
+    // Taking it out keeps the rest.
+    let o = setup(&["--remove"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        out(&o).contains("Removed Diving from Claude Desktop's settings"),
+        "{}",
+        out(&o)
+    );
+    let v = json_file(&file);
+    assert!(v["mcpServers"].get("diving").is_none(), "{v:#}");
+    assert_eq!(v["mcpServers"]["other"]["command"], "npx");
+    assert_eq!(
+        fs::read_to_string(dir.join("claude_desktop_config.json.diving-backup-2")).unwrap(),
+        String::from_utf8(written).unwrap()
+    );
+    let o = setup(&["--remove"]);
+    assert!(out(&o).contains("nothing to remove"), "{}", out(&o));
+}
+
+#[test]
+fn setup_leaves_settings_it_cannot_keep_alone() {
+    let home = Home::new("cli-setup-bad");
+    let exe = installed_exe(&home.0);
+    let dir = home.0.join("profile").join(".gemini");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("settings.json");
+    let setup = || {
+        diving(
+            &home.0,
+            &["setup", "gemini", "--exe", exe.to_str().unwrap()],
+        )
+    };
+
+    let broken = "{\"theme\": \"dark\",,}";
+    fs::write(&file, broken).unwrap();
+    let o = setup();
+    assert_eq!(o.status.code(), Some(1), "{}", out(&o));
+    assert!(
+        err(&o).contains("is not valid JSON (") && err(&o).contains("Fix the file"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+
+    // Comments would be lost: Diving shows what to add by hand instead.
+    let jsonc = "{\n  // my theme\n  \"theme\": \"dark\"\n}\n";
+    fs::write(&file, jsonc).unwrap();
+    let o = setup();
+    assert_eq!(o.status.code(), Some(1), "{}", out(&o));
+    assert!(
+        err(&o).contains("has comments") && err(&o).contains("\"diving\": {"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), jsonc);
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["settings.json"],
+        "no backup or temporary file is left"
+    );
+
+    // Without comments it works, and a JSON file that only uses comments
+    // can still be read by the list.
+    fs::write(&file, "{\n  \"theme\": \"dark\"\n}\n").unwrap();
+    let o = setup();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(json_file(&file)["theme"], "dark");
+}
+
+#[test]
+fn setup_edits_codex_toml_and_shows_the_way_for_other_apps() {
+    let home = Home::new("cli-setup-apps");
+    let exe = installed_exe(&home.0);
+    let exe_s = exe.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let mut all = vec!["setup"];
+        all.extend_from_slice(args);
+        all.extend_from_slice(&["--exe", exe_s]);
+        diving(&home.0, &all)
+    };
+
+    // Codex: TOML, comments kept.
+    let dir = home.0.join("profile").join(".codex");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("config.toml");
+    let original = "# my settings\nmodel = \"m\" # the model\n";
+    fs::write(&file, original).unwrap();
+    let o = run(&["codex"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with(original), "{text}");
+    assert!(
+        text.contains("[mcp_servers.diving]") && text.contains("args = [\"mcp\"]"),
+        "{text}"
+    );
+    assert!(out(&run(&["codex"])).contains("Codex CLI already starts Diving"));
+
+    // Claude Code: its own command.
+    let o = run(&["claude-code"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let line = out(&o)
+        .lines()
+        .find(|l| l.contains("claude mcp add"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    assert!(
+        line.starts_with("claude mcp add --scope user diving -- ")
+            && line.contains(exe_s)
+            && line.ends_with(" mcp"),
+        "{}",
+        out(&o)
+    );
+    assert!(
+        out(&run(&["claude-code", "--remove"])).contains("claude mcp remove diving --scope user")
+    );
+    assert_eq!(
+        run(&["claude-code", "--file", "x.json"]).status.code(),
+        Some(2)
+    );
+
+    // LM Studio: what to paste, or the file given.
+    let o = run(&["lmstudio"]);
+    assert!(
+        out(&o).contains("Install > Edit mcp.json") && out(&o).contains("\"diving\": {"),
+        "{}",
+        out(&o)
+    );
+    let given = home.0.join("lms").join("mcp.json");
+    let o = run(&["lmstudio", "--file", given.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(
+        json_file(&given)["mcpServers"]["diving"]["args"],
+        json!(["mcp"])
+    );
+
+    // Any other mcp.json needs its file.
+    let o = run(&["mcp-json"]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    assert!(err(&o).contains("--file"), "{}", err(&o));
+    let o = run(&["cursorish"]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    let o = diving(&home.0, &["setup", "codex", "--exe", "no-such-diving.exe"]);
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    assert!(err(&o).contains("no such file"), "{}", err(&o));
 }

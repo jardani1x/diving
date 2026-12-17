@@ -10,8 +10,26 @@ There is no installer yet; build with `cargo build --release` (Rust 1.97, pinned
 ## Connect an agent
 
 Diving is an MCP server. Agent apps that start MCP servers themselves run
-`diving mcp`, one process per agent, and talk to it over stdin and stdout. In
-the common JSON configuration format (`mcpServers`):
+`diving mcp`, one process per agent, and talk to it over stdin and stdout.
+`diving setup` adds it to an app's settings for you:
+
+```
+diving setup --list                     the apps, where their settings are, and whether Diving is in them
+diving setup claude-desktop             add Diving to Claude Desktop (also: codex, gemini)
+diving setup claude-desktop --dry-run   show the change as a diff, and write nothing
+diving setup claude-desktop --remove    take it out again
+diving setup claude-code                print the `claude mcp add` command to run
+diving setup lmstudio                   show what to paste in LM Studio's mcp.json
+diving setup mcp-json --file FILE       another app's mcp.json in the same notation (Cursor's)
+```
+
+It saves the settings file next to it first (`….diving-backup`), keeps
+everything else in it, changes nothing when Diving is already there, and
+writes no keys or passwords: the entry is the path of diving.exe and `mcp`.
+Run it from the diving.exe that apps should start (or pass `--exe`), then
+restart the app. It will not rewrite a JSON file with comments, which it would
+lose; it shows the entry to add by hand instead. By hand, in the common JSON
+format (`mcpServers`):
 
 ```json
 {
