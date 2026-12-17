@@ -1,0 +1,82 @@
+[workspace]
+resolver = "3"
+members = ["crates/diving-core", "crates/diving-windows", "crates/diving"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/jardani1x/diving"
+authors = ["Diving contributors"]
+publish = false
+
+[workspace.dependencies]
+diving-core = { path = "crates/diving-core" }
+diving-windows = { path = "crates/diving-windows" }
+
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
+thiserror = "2.0.21"
+regex = "1.13.2"
+png = "0.18.1"
+jpeg-encoder = "0.7.1"
+base64 = "0.23.1"
+getrandom = "0.4.4"
+tokio = { version = "1.54.2", default-features = false }
+rmcp = { version = "3.15.0", default-features = false }
+axum = { version = "0.8", default-features = false }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[workspace.dependencies.windows]
+version = "0.101.0"
+features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 1

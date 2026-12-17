@@ -1,0 +1,683 @@
+//! Configuration: `%APPDATA%\Diving\config.toml` on Windows. Every field has
+//! a default, so a missing or partial file works; unknown fields are
+//! rejected so a typo cannot silently disable a safety setting.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    /// Screenshots and reading only; every action is refused.
+    Observe,
+    /// Actions run; risky ones need the user's confirmation.
+    #[default]
+    Assist,
+    /// Every action needs the user's confirmation.
+    Strict,
+    /// No confirmations. Deny rules, the emergency stop and logging still apply.
+    Autonomous,
+}
+
+impl Profile {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Profile::Observe => "observe",
+            Profile::Assist => "assist",
+            Profile::Strict => "strict",
+            Profile::Autonomous => "autonomous",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Profile> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "observe" | "read-only" | "readonly" => Some(Profile::Observe),
+            "assist" | "default" => Some(Profile::Assist),
+            "strict" => Some(Profile::Strict),
+            "autonomous" | "auto" => Some(Profile::Autonomous),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PolicyConfig {
+    pub profile: Profile,
+    /// Validate, show and log actions without performing them.
+    pub dry_run: bool,
+    /// Allow real mouse and keyboard input. When false, only accessibility
+    /// actions (which never move the user's pointer) are allowed.
+    pub allow_input: bool,
+    /// Seconds a confirmation waits before it counts as "deny".
+    pub confirm_timeout_secs: u64,
+    pub max_actions_per_minute: u32,
+    /// Longest text one `type` call may enter.
+    pub max_type_chars: usize,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            profile: Profile::Assist,
+            dry_run: false,
+            allow_input: true,
+            confirm_timeout_secs: 60,
+            max_actions_per_minute: 120,
+            max_type_chars: 10_000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppRules {
+    /// Never seen (masked in screenshots, never read) and never touched.
+    pub deny: Vec<String>,
+    /// Visible to agents but never acted on.
+    pub read_only: Vec<String>,
+    /// When non-empty, agents may act only in these apps.
+    pub allow: Vec<String>,
+}
+
+pub const DEFAULT_DENY_APPS: &[&str] = &[
+    // Password managers.
+    "1Password.exe",
+    "KeePass.exe",
+    "KeePassXC.exe",
+    "Bitwarden.exe",
+    "Dashlane.exe",
+    "Enpass.exe",
+    "NordPass.exe",
+    "Proton Pass.exe",
+    "RoboForm.exe",
+    "Keeper*.exe",
+    // Windows sign-in, credential and security screens.
+    "CredentialUIBroker.exe",
+    "consent.exe",
+    "LogonUI.exe",
+    "LockApp.exe",
+    "SecHealthUI.exe",
+];
+
+impl Default for AppRules {
+    fn default() -> Self {
+        Self {
+            deny: DEFAULT_DENY_APPS.iter().map(|s| s.to_string()).collect(),
+            read_only: vec![],
+            allow: vec![],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RiskRules {
+    /// Clicking or invoking an element whose name contains one of these
+    /// words (whole words, any case) needs confirmation in "assist".
+    pub confirm_words: Vec<String>,
+    /// Key combinations that need confirmation.
+    pub confirm_keys: Vec<String>,
+    /// Programs whose launch needs confirmation.
+    pub confirm_launch: Vec<String>,
+    /// Apps where Enter or a typed newline runs a command.
+    pub terminals: Vec<String>,
+    /// Reading the clipboard needs confirmation (it often holds secrets).
+    pub confirm_clipboard_read: bool,
+}
+
+impl Default for RiskRules {
+    fn default() -> Self {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect();
+        Self {
+            confirm_words: s(&[
+                "send",
+                "delete",
+                "remove",
+                "erase",
+                "wipe",
+                "format",
+                "uninstall",
+                "pay",
+                "purchase",
+                "buy",
+                "checkout",
+                "place order",
+                "transfer",
+                "withdraw",
+                "donate",
+                "submit",
+                "publish",
+                "post",
+                "sign out",
+                "log out",
+                "shut down",
+                "restart",
+                "factory reset",
+                "empty recycle bin",
+                "discard",
+                "overwrite",
+                "deploy",
+            ]),
+            confirm_keys: s(&["shift+delete", "win+r", "win+x", "ctrl+shift+esc"]),
+            confirm_launch: s(&[
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "wt.exe",
+                "WindowsTerminal.exe",
+                "wsl.exe",
+                "bash.exe",
+                "wscript.exe",
+                "cscript.exe",
+                "mshta.exe",
+                "regedit.exe",
+                "reg.exe",
+                "rundll32.exe",
+                "regsvr32.exe",
+                "msiexec.exe",
+                "certutil.exe",
+                "bitsadmin.exe",
+                "schtasks.exe",
+                "sc.exe",
+                "netsh.exe",
+                "diskpart.exe",
+                "bcdedit.exe",
+                "wmic.exe",
+                "*.bat",
+                "*.cmd",
+                "*.ps1",
+                "*.vbs",
+                "*.js",
+                "*.hta",
+                "*.msi",
+                "*.reg",
+            ]),
+            terminals: s(&[
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "WindowsTerminal.exe",
+                "OpenConsole.exe",
+                "conhost.exe",
+                "wsl.exe",
+                "bash.exe",
+                "mintty.exe",
+                "alacritty.exe",
+                "wezterm-gui.exe",
+                "putty.exe",
+                "ConEmu64.exe",
+                "Tabby.exe",
+            ]),
+            confirm_clipboard_read: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PrivacyConfig {
+    /// Black out password fields in screenshots.
+    pub mask_passwords: bool,
+    /// Write typed text to the audit log (never for password fields).
+    pub log_typed_text: bool,
+    /// Save a screenshot after each action next to the audit log.
+    pub record_screenshots: bool,
+    pub log_retention_days: u32,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            mask_passwords: true,
+            log_typed_text: true,
+            record_screenshots: false,
+            log_retention_days: 14,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StopConfig {
+    /// Pressing Esc twice within 0.7 s stops every agent.
+    pub double_escape: bool,
+    /// A global hotkey that stops every agent ("" to disable).
+    pub hotkey: String,
+    /// Physical mouse or keyboard input aborts injected input in progress.
+    pub pause_on_user_input: bool,
+    /// How long the user must be idle before injected input resumes.
+    pub user_idle_ms: u64,
+}
+
+impl Default for StopConfig {
+    fn default() -> Self {
+        Self {
+            double_escape: true,
+            hotkey: "ctrl+alt+end".into(),
+            pause_on_user_input: true,
+            user_idle_ms: 1500,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputConfig {
+    /// Pause between typed characters (some apps drop characters typed faster).
+    pub type_delay_ms: u64,
+    /// Wait after each action before reporting its result.
+    pub settle_ms: u64,
+    /// While the user is using the mouse or keyboard, an action waits this
+    /// long for them to pause before it gives up.
+    pub idle_wait_ms: u64,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            type_delay_ms: 5,
+            settle_ms: 150,
+            idle_wait_ms: 2000,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Show the "agent is active" bar with its Stop button.
+    pub show_overlay: bool,
+    /// Outline the target for this long before acting (0 to disable).
+    pub highlight_ms: u64,
+    pub tray_icon: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            show_overlay: true,
+            highlight_ms: 200,
+            tray_icon: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreenshotConfig {
+    /// Longest edge of screenshots sent to agents, in pixels.
+    pub max_edge: u32,
+    /// Largest screenshot area in megapixels (vision models downscale
+    /// larger images themselves, wasting the detail).
+    pub max_megapixels: f64,
+    pub format: crate::image::Format,
+    pub jpeg_quality: u8,
+}
+
+impl Default for ScreenshotConfig {
+    fn default() -> Self {
+        Self {
+            max_edge: 1568,
+            max_megapixels: 1.15,
+            format: crate::image::Format::Png,
+            jpeg_quality: 80,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HttpConfig {
+    /// Loopback address and port for `diving serve`.
+    pub bind: String,
+    /// Browser origins allowed to call the server (none by default).
+    pub allowed_origins: Vec<String>,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8766".into(),
+            allowed_origins: vec![],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub policy: PolicyConfig,
+    pub apps: AppRules,
+    pub risk: RiskRules,
+    pub privacy: PrivacyConfig,
+    pub stop: StopConfig,
+    pub input: InputConfig,
+    pub ui: UiConfig,
+    pub screenshot: ScreenshotConfig,
+    pub http: HttpConfig,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path}: {message}")]
+    Parse { path: PathBuf, message: String },
+    #[error("{path}: {message}")]
+    Invalid { path: PathBuf, message: String },
+}
+
+impl Config {
+    pub fn from_toml(text: &str, path: &Path) -> Result<Config, ConfigError> {
+        let c: Config = toml::from_str(text).map_err(|e| ConfigError::Parse {
+            path: path.into(),
+            message: e.to_string(),
+        })?;
+        c.validate().map_err(|message| ConfigError::Invalid {
+            path: path.into(),
+            message,
+        })?;
+        Ok(c)
+    }
+
+    /// Load the file, or the defaults when it does not exist.
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Config::from_toml(&text, path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+            Err(source) => Err(ConfigError::Read {
+                path: path.into(),
+                source,
+            }),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.policy.confirm_timeout_secs == 0 || self.policy.confirm_timeout_secs > 3600 {
+            return Err("policy.confirm_timeout_secs must be between 1 and 3600".into());
+        }
+        if self.policy.max_actions_per_minute == 0 {
+            return Err("policy.max_actions_per_minute must be at least 1".into());
+        }
+        if self.input.type_delay_ms > 1000
+            || self.input.settle_ms > 5000
+            || self.input.idle_wait_ms > 60_000
+        {
+            return Err(
+                "input: type_delay_ms must be at most 1000, settle_ms at most 5000, idle_wait_ms at most 60000"
+                    .into(),
+            );
+        }
+        if self.screenshot.max_edge < 200 || self.screenshot.max_edge > 8192 {
+            return Err("screenshot.max_edge must be between 200 and 8192".into());
+        }
+        if !(0.05..=40.0).contains(&self.screenshot.max_megapixels) {
+            return Err("screenshot.max_megapixels must be between 0.05 and 40".into());
+        }
+        if self.screenshot.jpeg_quality == 0 || self.screenshot.jpeg_quality > 100 {
+            return Err("screenshot.jpeg_quality must be between 1 and 100".into());
+        }
+        for k in &self.risk.confirm_keys {
+            crate::keys::parse_combo(k).map_err(|e| format!("risk.confirm_keys: {e}"))?;
+        }
+        if !self.stop.hotkey.trim().is_empty() {
+            let c = crate::keys::parse_combo(&self.stop.hotkey)
+                .map_err(|e| format!("stop.hotkey: {e}"))?;
+            if c.modifiers.is_empty() {
+                return Err(
+                    "stop.hotkey needs at least one modifier (Ctrl, Alt, Shift or Win)".into(),
+                );
+            }
+        }
+        let bind: std::net::SocketAddr = self
+            .http
+            .bind
+            .parse()
+            .map_err(|_| format!("http.bind '{}' is not an address:port", self.http.bind))?;
+        if !bind.ip().is_loopback() {
+            return Err(format!(
+                "http.bind must be a loopback address (127.0.0.1 or [::1]); '{}' would expose desktop control to the network",
+                self.http.bind
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Where Diving keeps its files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    /// Directory of config.toml (roaming on Windows).
+    pub config_dir: PathBuf,
+    /// Directory of logs and runtime files (local on Windows).
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    /// From the environment: APPDATA and LOCALAPPDATA on Windows, the XDG
+    /// directories elsewhere. `DIVING_HOME` overrides both (tests, portable use).
+    pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Paths {
+        if let Some(home) = get("DIVING_HOME").filter(|s| !s.is_empty()) {
+            let h = PathBuf::from(home);
+            return Paths {
+                config_dir: h.clone(),
+                data_dir: h,
+            };
+        }
+        if cfg!(windows) {
+            let roaming = get("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let local = get("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| roaming.clone());
+            return Paths {
+                config_dir: roaming.join("Diving"),
+                data_dir: local.join("Diving"),
+            };
+        }
+        let home = get("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let config = get("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        let data = get("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"));
+        Paths {
+            config_dir: config.join("diving"),
+            data_dir: data.join("diving"),
+        }
+    }
+
+    pub fn current() -> Paths {
+        Paths::from_env(&|k| std::env::var(k).ok())
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+}
+
+/// The commented file written on first run. Kept in sync with the defaults
+/// by a test.
+pub const DEFAULT_CONFIG_TOML: &str = r#"# Diving configuration.
+# Changes apply to agents that connect after you save this file (restart your
+# AI app to apply them to an agent that is already connected).
+# Reference: https://github.com/jardani1x/diving/blob/main/docs/CONFIGURATION.md
+
+[policy]
+# observe    = agents can only look (screenshots, reading)
+# assist     = agents act; risky actions ask you first (recommended)
+# strict     = every action asks you first
+# autonomous = no questions; deny rules, the stop key and logging still apply
+profile = "assist"
+# Show and log what agents would do, without doing it.
+dry_run = false
+# Allow real mouse and keyboard input. false = accessibility actions only,
+# which never move your pointer (some apps then cannot be operated).
+allow_input = true
+# Seconds a confirmation waits for you before it counts as "deny".
+confirm_timeout_secs = 60
+max_actions_per_minute = 120
+max_type_chars = 10000
+
+[apps]
+# Program names (or patterns like "Keeper*.exe"). Agents never see these
+# apps (they are blacked out in screenshots) and never act in them.
+deny = [
+  "1Password.exe", "KeePass.exe", "KeePassXC.exe", "Bitwarden.exe", "Dashlane.exe",
+  "Enpass.exe", "NordPass.exe", "Proton Pass.exe", "RoboForm.exe", "Keeper*.exe",
+  "CredentialUIBroker.exe", "consent.exe", "LogonUI.exe", "LockApp.exe", "SecHealthUI.exe",
+]
+# Agents may look at these apps but not act in them.
+read_only = []
+# If not empty, agents may act ONLY in these apps.
+allow = []
+
+[risk]
+# In "assist", clicking an element whose name contains one of these words
+# asks you first.
+confirm_words = [
+  "send", "delete", "remove", "erase", "wipe", "format", "uninstall", "pay",
+  "purchase", "buy", "checkout", "place order", "transfer", "withdraw", "donate",
+  "submit", "publish", "post", "sign out", "log out", "shut down", "restart",
+  "factory reset", "empty recycle bin", "discard", "overwrite", "deploy",
+]
+confirm_keys = ["shift+delete", "win+r", "win+x", "ctrl+shift+esc"]
+# Starting these programs or files asks you first.
+confirm_launch = [
+  "cmd.exe", "powershell.exe", "pwsh.exe", "wt.exe", "WindowsTerminal.exe", "wsl.exe",
+  "bash.exe", "wscript.exe", "cscript.exe", "mshta.exe", "regedit.exe", "reg.exe",
+  "rundll32.exe", "regsvr32.exe", "msiexec.exe", "certutil.exe", "bitsadmin.exe",
+  "schtasks.exe", "sc.exe", "netsh.exe", "diskpart.exe", "bcdedit.exe", "wmic.exe",
+  "*.bat", "*.cmd", "*.ps1", "*.vbs", "*.js", "*.hta", "*.msi", "*.reg",
+]
+# In these apps, pressing Enter or typing a line break runs a command, so it
+# asks you first.
+terminals = [
+  "cmd.exe", "powershell.exe", "pwsh.exe", "WindowsTerminal.exe", "OpenConsole.exe",
+  "conhost.exe", "wsl.exe", "bash.exe", "mintty.exe", "alacritty.exe",
+  "wezterm-gui.exe", "putty.exe", "ConEmu64.exe", "Tabby.exe",
+]
+confirm_clipboard_read = true
+
+[privacy]
+mask_passwords = true
+# Keep typed text in the audit log (never text typed into password fields).
+log_typed_text = true
+# Save a screenshot after each action next to the audit log.
+record_screenshots = false
+log_retention_days = 14
+
+[stop]
+# Press Esc twice quickly to stop every agent.
+double_escape = true
+# Global stop hotkey ("" to turn off).
+hotkey = "ctrl+alt+end"
+# When you use the mouse or keyboard, the agent's typing and clicking stops.
+pause_on_user_input = true
+user_idle_ms = 1500
+
+[input]
+# Pause between typed characters (some apps drop characters typed faster).
+type_delay_ms = 5
+# Wait after each action before reporting its result.
+settle_ms = 150
+# While you use the mouse or keyboard, an action waits this long for you to
+# pause before it gives up.
+idle_wait_ms = 2000
+
+[ui]
+show_overlay = true
+highlight_ms = 200
+tray_icon = true
+
+[screenshot]
+max_edge = 1568
+max_megapixels = 1.15
+format = "png"
+jpeg_quality = 80
+
+[http]
+# Used by `diving serve` (MCP over HTTP). Loopback addresses only.
+bind = "127.0.0.1:8766"
+allowed_origins = []
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_matches_default_config() {
+        let parsed = Config::from_toml(DEFAULT_CONFIG_TOML, Path::new("config.toml")).unwrap();
+        assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn partial_file_keeps_defaults() {
+        let c = Config::from_toml("[policy]\nprofile = \"strict\"\n", Path::new("c.toml")).unwrap();
+        assert_eq!(c.policy.profile, Profile::Strict);
+        assert!(c.policy.allow_input);
+        assert_eq!(c.apps, AppRules::default());
+    }
+
+    #[test]
+    fn typos_and_bad_values_are_rejected() {
+        let typo = Config::from_toml("[policy]\nprofle = \"strict\"\n", Path::new("c.toml"));
+        assert!(matches!(typo, Err(ConfigError::Parse { .. })));
+        let exposed = Config::from_toml("[http]\nbind = \"0.0.0.0:8766\"\n", Path::new("c.toml"));
+        assert!(exposed.unwrap_err().to_string().contains("loopback"));
+        let hotkey = Config::from_toml("[stop]\nhotkey = \"x\"\n", Path::new("c.toml"));
+        assert!(hotkey.unwrap_err().to_string().contains("modifier"));
+        let key = Config::from_toml(
+            "[risk]\nconfirm_keys = [\"ctrl+bogus\"]\n",
+            Path::new("c.toml"),
+        );
+        assert!(key.is_err());
+        let off = Config::from_toml("[stop]\nhotkey = \"\"\n", Path::new("c.toml"));
+        assert!(off.is_ok(), "an empty hotkey turns it off");
+    }
+
+    #[test]
+    fn missing_file_is_defaults() {
+        let c = Config::load(Path::new("/definitely/not/here/config.toml")).unwrap();
+        assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn profiles_parse() {
+        assert_eq!(Profile::parse("Autonomous"), Some(Profile::Autonomous));
+        assert_eq!(Profile::parse("read-only"), Some(Profile::Observe));
+        assert_eq!(Profile::parse("yolo"), None);
+    }
+
+    #[test]
+    fn paths_follow_the_environment() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(a, _)| *a == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let p = Paths::from_env(&env(&[("DIVING_HOME", "/tmp/dv")]));
+        assert_eq!(p.config_file(), PathBuf::from("/tmp/dv/config.toml"));
+        assert_eq!(p.logs_dir(), PathBuf::from("/tmp/dv/logs"));
+        if !cfg!(windows) {
+            let p = Paths::from_env(&env(&[("HOME", "/home/u")]));
+            assert_eq!(p.config_dir, PathBuf::from("/home/u/.config/diving"));
+        }
+    }
+}
