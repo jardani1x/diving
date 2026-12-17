@@ -125,6 +125,7 @@ pub fn run(opts: &ServeOpts) -> ExitCode {
     {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    setup.engine.close();
     drop(setup);
     code
 }

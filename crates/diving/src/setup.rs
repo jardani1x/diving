@@ -57,7 +57,9 @@ pub fn build(opts: &ServeOpts, transport: &str) -> Result<Setup, String> {
         }
     };
     let safety = Arc::new(SafetyState::new());
-    let platform = platform(opts.fake, safety.clone(), &config)?;
+    // The settings file in use, as load_config chose it (for the tray menu).
+    let config_file = opts.config.clone().unwrap_or_else(|| paths.config_file());
+    let platform = platform(opts.fake, safety.clone(), &config, &paths, config_file)?;
     let engine = Arc::new(Engine::new(platform, safety, config.clone(), audit));
     Ok(Setup {
         engine,
@@ -108,6 +110,8 @@ fn platform(
     fake: bool,
     safety: Arc<SafetyState>,
     config: &Config,
+    paths: &Paths,
+    config_file: PathBuf,
 ) -> Result<Arc<dyn Platform>, String> {
     if fake {
         return Ok(Arc::new(
@@ -117,12 +121,12 @@ fn platform(
     #[cfg(windows)]
     {
         diving_windows::WindowsPlatform::new(safety, config)
-            .map(|p| Arc::new(p) as Arc<dyn Platform>)
+            .map(|p| Arc::new(p.with_tray(paths.logs_dir(), config_file)) as Arc<dyn Platform>)
             .map_err(|e| e.summary())
     }
     #[cfg(not(windows))]
     {
-        let _ = (safety, config);
+        let _ = (safety, config, paths, config_file);
         Err(
             "Diving operates the Windows desktop; on this system only `--fake` \
              (a simulated desktop) is available"

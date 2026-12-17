@@ -10,6 +10,7 @@
 pub mod cmdline;
 pub mod coords;
 pub mod overlay;
+pub mod tray_model;
 
 #[cfg(windows)]
 mod acl;
@@ -43,6 +44,8 @@ mod shared;
 mod stop;
 #[cfg(windows)]
 mod toplevel;
+#[cfg(windows)]
+pub mod tray;
 #[cfg(windows)]
 pub mod ui;
 #[cfg(windows)]

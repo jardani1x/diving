@@ -277,6 +277,12 @@ impl Engine {
     /// The name of the one agent that [`Engine::call`] and
     /// [`Engine::call_with`] act for. Servers with several connections pass
     /// a [`Caller`] to [`Engine::call_as`] instead.
+    /// Before the process ends, after the last call: close Diving's own
+    /// windows ([`Platform::close`]).
+    pub fn close(&self) {
+        self.platform.close();
+    }
+
     pub fn set_client(&self, name: &str) {
         let mut st = self.lock();
         st.caller = Caller::new(name, st.caller.connection);

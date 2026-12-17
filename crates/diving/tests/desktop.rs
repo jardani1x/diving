@@ -236,3 +236,199 @@ async fn diving_stop_ends_a_running_call() {
         "typing went on after the stop: {typed}"
     );
 }
+
+/// A `diving mcp` process with no fixture: an agent connection.
+struct Agent {
+    client: RunningService<RoleClient, TestClient>,
+    pid: u32,
+    _server: Child,
+    _home: Home,
+}
+
+impl Agent {
+    async fn start(name: &str) -> Agent {
+        let home = Home::new(name);
+        std::fs::write(home.0.join("config.toml"), CONFIG).unwrap();
+        let mut server = Command::new(env!("CARGO_BIN_EXE_diving"))
+            .arg("mcp")
+            .env("DIVING_HOME", &home.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("start diving mcp");
+        let pid = server.id().expect("its process id");
+        let client = TestClient
+            .serve((server.stdout.take().unwrap(), server.stdin.take().unwrap()))
+            .await
+            .expect("an MCP session");
+        Agent {
+            client,
+            pid,
+            _server: server,
+            _home: home,
+        }
+    }
+
+    async fn call(&self, tool: &str, args: Value) -> CallToolResult {
+        let r = self
+            .client
+            .call_tool(params(tool, args.clone()))
+            .await
+            .expect("an answer");
+        println!("> [{}] {tool} {args}\n{}\n", self.pid, text(&r));
+        r
+    }
+
+    /// Close the connection, as an agent app does when it quits, and wait
+    /// for `diving mcp` to exit by itself.
+    async fn end(mut self) -> std::process::ExitStatus {
+        let _ = self.client.cancel().await;
+        tokio::time::timeout(Duration::from_secs(20), self._server.wait())
+            .await
+            .expect("diving mcp did not exit after its input closed")
+            .expect("its exit status")
+    }
+}
+
+/// Where the shell shows the tray icon of this window, if it has one (a
+/// process that ended without removing its icon leaves one behind).
+fn icon_rect(h: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: HWND(h as *mut core::ffi::c_void),
+        uID: diving_windows::tray::TRAY_UID,
+        ..Default::default()
+    };
+    // SAFETY: a valid identifier.
+    unsafe { Shell_NotifyIconGetRect(&id) }
+        .ok()
+        .map(|r| (r.left, r.top, r.right, r.bottom))
+}
+
+fn has_taskbar() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: a plain query.
+    unsafe {
+        FindWindowW(
+            windows::core::w!("Shell_TrayWnd"),
+            windows::core::PCWSTR::null(),
+        )
+    }
+    .is_ok()
+}
+
+/// The tray window of a process (hidden; its text says what it does with
+/// the icon), if it has one.
+fn tray_window_of(pid: u32) -> Option<(isize, String)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowTextW, GetWindowThreadProcessId,
+    };
+    let class: Vec<u16> = diving_windows::tray::TRAY_CLASS
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut after = None;
+    for _ in 0..500 {
+        // SAFETY: plain queries with valid buffers.
+        unsafe {
+            let h = FindWindowExW(None, after, windows::core::PCWSTR(class.as_ptr()), None).ok()?;
+            after = Some(h);
+            let mut owner = 0;
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            if owner == pid {
+                let mut buf = [0u16; 256];
+                let n = GetWindowTextW(h, &mut buf).max(0) as usize;
+                return Some((h.0 as isize, String::from_utf16_lossy(&buf[..n])));
+            }
+        }
+    }
+    None
+}
+
+async fn wait_tray(pid: u32, want: &[&str]) -> isize {
+    let t = Instant::now();
+    loop {
+        let found = tray_window_of(pid);
+        if let Some((h, text)) = &found
+            && want.contains(&text.as_str())
+        {
+            return *h;
+        }
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "process {pid}: tray {found:?}, wanted one of {want:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// 4.4: two Diving processes show one tray icon between them; "Stop all
+/// agents" from its menu (the message the menu sends) stops both; when the
+/// owner's agent app closes the connection, the owner removes its icon on
+/// the way out and the other process shows it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "drives the real desktop; run on the CI runner"]
+async fn two_diving_processes_share_one_tray_icon_whose_stop_reaches_both() {
+    use diving_windows::tray::{ID_STOP, NO_TASKBAR, SHOWING, STANDING_BY};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_COMMAND};
+    let _reset = ResetStop;
+    let owner_states = [SHOWING, NO_TASKBAR];
+    // The first tool call (other than status) arms Diving, tray included.
+    let a = Agent::start("tray-a").await;
+    a.call("windows", json!({})).await;
+    let wa = wait_tray(a.pid, &owner_states).await;
+    let b = Agent::start("tray-b").await;
+    b.call("windows", json!({})).await;
+    let wb = wait_tray(b.pid, &[STANDING_BY]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        tray_window_of(b.pid).map(|(_, t)| t).as_deref(),
+        Some(STANDING_BY),
+        "both processes show an icon"
+    );
+    let taskbar = has_taskbar();
+    println!("taskbar: {taskbar}; icon of the first: {:?}", icon_rect(wa));
+    if taskbar {
+        assert!(icon_rect(wa).is_some() && icon_rect(wb).is_none());
+    }
+
+    // SAFETY: posting a menu command to another process's window.
+    unsafe {
+        PostMessageW(
+            Some(HWND(wa as *mut core::ffi::c_void)),
+            WM_COMMAND,
+            WPARAM(ID_STOP as usize),
+            LPARAM(0),
+        )
+        .expect("post the menu command");
+    }
+    for agent in [&a, &b] {
+        let t = Instant::now();
+        loop {
+            let r = agent.call("observe", json!({})).await;
+            if r.is_error == Some(true) && text(&r).contains("stopped_by_user") {
+                assert!(text(&r).contains("tray"), "{}", text(&r));
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "not stopped");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    // The user resumes; this test stands in for them.
+    diving_windows::StopBridge::open().unwrap().reset();
+
+    // The owner's agent app quits; the other process takes over.
+    let exit = a.end().await;
+    assert!(exit.success(), "{exit:?}");
+    let now = wait_tray(b.pid, &owner_states).await;
+    assert_eq!(now, wb);
+    if taskbar {
+        assert!(icon_rect(wa).is_none(), "the old icon stayed behind");
+        assert!(icon_rect(wb).is_some(), "the new owner shows no icon");
+    }
+}

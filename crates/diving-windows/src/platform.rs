@@ -10,11 +10,12 @@ use crate::input::{self, Input};
 use crate::lease::Lease;
 use crate::process::{self, IL_HIGH};
 use crate::stop::StopBridge;
+use crate::tray::TrayInfo;
 use crate::ui::{self, Ui};
 use crate::uia::Uia;
 use crate::{capture, clipboard, desktop, display, launch, ocr, toplevel};
 use diving_core::config::Config;
-use diving_core::error::{ToolError, ToolResult};
+use diving_core::error::{ErrorCode, ToolError, ToolResult};
 use diving_core::geometry::{Display, Point, Rect};
 use diving_core::image::Image;
 use diving_core::keys::{Combo, parse_combo};
@@ -24,6 +25,8 @@ use diving_core::platform::{
 };
 use diving_core::safety::SafetyState;
 use diving_core::tree::{ElementHandle, ElementNode};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -69,8 +72,16 @@ pub struct WindowsPlatform {
     watcher: Option<JoinHandle<()>>,
     lease: Lease,
     ui_settings: ui::Settings,
-    /// Started by the first action.
+    /// `ui.tray_icon`: show the tray icon once [`WindowsPlatform::with_tray`]
+    /// says where the logs and settings are.
+    tray_enabled: bool,
+    /// Started by the first action, or by activation when there is a tray.
     ui: Mutex<UiSlot>,
+    /// [`Platform::close`] ran: the UI never starts again.
+    closed: AtomicBool,
+    /// The foreground window (and its process) last found not to be
+    /// Diving's, by [`WindowsPlatform::check_keyboard_target`].
+    keyboard_ok: Mutex<Option<(isize, u32)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,7 +121,11 @@ impl WindowsPlatform {
             ui_settings: ui::Settings {
                 pill: config.ui.show_overlay,
                 outline: config.ui.show_overlay && config.ui.highlight_ms > 0,
+                tray: None,
             },
+            tray_enabled: config.ui.tray_icon,
+            closed: AtomicBool::new(false),
+            keyboard_ok: Mutex::new(None),
             ui: Mutex::new(UiSlot::default()),
             safety,
         })
@@ -118,6 +133,39 @@ impl WindowsPlatform {
 
     pub fn safety(&self) -> &Arc<SafetyState> {
         &self.safety
+    }
+
+    /// Show the tray icon (if `ui.tray_icon` is on) from the first tool
+    /// call: its menu opens these folders and files.
+    pub fn with_tray(mut self, logs_dir: PathBuf, config_file: PathBuf) -> WindowsPlatform {
+        if self.tray_enabled {
+            self.ui_settings.tray = Some(TrayInfo {
+                logs_dir,
+                config_file,
+                stop_keys: stop_keys(self.double_escape, self.hotkey.as_ref()),
+            });
+        }
+        self
+    }
+
+    /// The UI thread, started if it is not running and may be (tried).
+    fn ui_slot(&self) -> MutexGuard<'_, UiSlot> {
+        let mut slot = lock(&self.ui);
+        if self.closed.load(Ordering::SeqCst) {
+            return slot;
+        }
+        if slot.ui.as_ref().is_none_or(|u| !u.is_running()) {
+            slot.ui = None;
+            if slot.retry_at.is_none_or(|t| Instant::now() >= t) {
+                // Nothing to hide when it cannot start: acting goes on, and
+                // the stop keys still work.
+                match Ui::start(self.safety.clone(), self.ui_settings.clone()) {
+                    Ok(u) => slot.ui = Some(u),
+                    Err(_) => slot.retry_at = Some(Instant::now() + UI_RETRY),
+                }
+            }
+        }
+        slot
     }
 
     /// Whether the shared stop event is signaled (for status and tests).
@@ -135,6 +183,32 @@ impl WindowsPlatform {
     /// neither hides the target from the policy nor catches the click.
     fn clear_point(&self, p: Point) {
         ui::clear_pills(p);
+    }
+
+    /// Keystrokes go to the foreground window, whatever target the engine
+    /// resolved: refuse them when that window is Diving's own (invariant 7).
+    /// Diving's hidden tray window stays in the foreground after its menu
+    /// closes, and a dialog of Diving's must hear only the user.
+    fn check_keyboard_target(&self) -> ToolResult<()> {
+        let fg = toplevel::foreground();
+        if fg.is_invalid() {
+            return Ok(());
+        }
+        // Most keystrokes go to the window checked last: two cheap calls.
+        let seen = (fg.0 as isize, toplevel::pid_of(fg));
+        if *lock(&self.keyboard_ok) == Some(seen) {
+            return Ok(());
+        }
+        if toplevel::is_diving(fg, self.own_pid) {
+            return Err(ToolError::new(
+                ErrorCode::DeniedByPolicy,
+                "Not allowed: a window of Diving's has the keyboard focus, and agents \
+                 cannot act on Diving's own windows.",
+            )
+            .with_recovery("Give a ref or a window to put the focus in the app first."));
+        }
+        *lock(&self.keyboard_ok) = Some(seen);
+        Ok(())
     }
 
     /// (Re)install the input hooks.
@@ -209,6 +283,9 @@ impl Drop for WindowsPlatform {
 
 impl Platform for WindowsPlatform {
     fn activate(&self) -> ToolResult<()> {
+        if self.ui_settings.tray.is_some() {
+            drop(self.ui_slot());
+        }
         let mut armed = lock(&self.armed);
         if armed.as_ref().is_some_and(|a| a.hooks.is_running()) {
             return Ok(());
@@ -296,6 +373,9 @@ impl Platform for WindowsPlatform {
             InputEvent::MouseMove(p)
             | InputEvent::MouseButton { at: p, .. }
             | InputEvent::Wheel { at: p, .. } => self.clear_point(*p),
+            InputEvent::Key { down: true, .. } | InputEvent::Unicode { down: true, .. } => {
+                self.check_keyboard_target()?
+            }
             InputEvent::Key { .. } | InputEvent::Unicode { .. } => {}
         }
         self.input.send(event)
@@ -328,33 +408,49 @@ impl Platform for WindowsPlatform {
     }
 
     fn show_activity(&self, activity: &Activity) {
-        let s = self.ui_settings;
-        if !s.pill && !s.outline {
+        if !self.ui_settings.pill && !self.ui_settings.outline {
             return;
         }
-        let mut slot = lock(&self.ui);
-        if slot.ui.as_ref().is_none_or(|u| !u.is_running()) {
-            slot.ui = None;
-            // Nothing to hide when it cannot start: acting goes on, and the
-            // stop keys still work.
-            let may_try = slot.retry_at.is_none_or(|t| Instant::now() >= t);
-            if matches!(activity, Activity::Idle) || !may_try {
-                return;
-            }
-            match Ui::start(self.safety.clone(), s) {
-                Ok(u) => slot.ui = Some(u),
-                Err(_) => {
-                    slot.retry_at = Some(Instant::now() + UI_RETRY);
-                    return;
-                }
-            }
-        }
+        // Idle only matters to a UI that is already there.
+        let slot = if matches!(activity, Activity::Idle) {
+            lock(&self.ui)
+        } else {
+            self.ui_slot()
+        };
         if let Some(u) = slot.ui.as_ref() {
             u.show(activity);
         }
     }
 
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        let ui = lock(&self.ui).ui.take();
+        drop(ui); // waits (up to 2 s) for the tray icon to go
+    }
+
     fn acquire_actor(&self, client: &str) -> ToolResult<()> {
         self.lease.acquire(client)
+    }
+}
+
+/// How the keyboard stops agents, in words ("" when it cannot).
+fn stop_keys(double_escape: bool, hotkey: Option<&Combo>) -> String {
+    let hotkey = hotkey.map(|c| {
+        c.canonical()
+            .split('+')
+            .map(|k| {
+                let mut ch = k.chars();
+                ch.next()
+                    .map(|f| f.to_uppercase().chain(ch).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    });
+    match (double_escape, hotkey) {
+        (true, Some(h)) => format!("press Esc twice or {h}"),
+        (true, None) => "press Esc twice".into(),
+        (false, Some(h)) => format!("press {h}"),
+        (false, None) => String::new(),
     }
 }

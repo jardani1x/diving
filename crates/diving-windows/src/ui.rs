@@ -16,19 +16,20 @@
 use crate::overlay::{
     self, OUTLINE_GAP, OUTLINE_THICKNESS, PILL_HEIGHT, PILL_MARGIN, PILL_WIDTH, STOP_WIDTH, scale,
 };
+use crate::tray::{self, TrayInfo};
 use crate::util::{rect_of, wide};
 use diving_core::geometry::{Point, Rect};
 use diving_core::platform::Activity;
 use diving_core::safety::SafetyState;
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
-    RECT, WPARAM,
+    COLORREF, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    POINT, RECT, WAIT_ABANDONED_0, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
@@ -40,23 +41,28 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint, MonitorFromRect, OUT_DEFAULT_PRECIS, SetBkColor, SetTextColor,
 };
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{
     SS_CENTERIMAGE, SS_ENDELLIPSIS, SS_LEFTNOWORDWRAP, SS_NOPREFIX,
 };
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowExW, GetDlgItem, GetMessageW, GetWindowRect, HMENU, HWND_MESSAGE, HWND_TOPMOST,
-    IDC_ARROW, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG, SW_HIDE,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW, SetLayeredWindowAttributes,
-    SetTimer, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
-    WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORSTATIC, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_VISIBLE,
+    IDC_ARROW, IsWindowVisible, KillTimer, LWA_ALPHA, LoadCursorW, MSG, MWMO_INPUTAVAILABLE,
+    MoveWindow, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW, SMTO_ABORTIFHUNG,
+    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SendMessageTimeoutW, SendMessageW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_QUIT, WM_SETFONT, WM_TIMER, WNDCLASSEXW, WNDPROC,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 
@@ -91,13 +97,16 @@ const PILL_BACKGROUND: COLORREF = COLORREF(0x0040_4040); // DKGRAY_BRUSH
 const PILL_TEXT: COLORREF = COLORREF(0x00ff_ffff);
 
 /// What to show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// The pill with its Stop button (`ui.show_overlay`).
     pub pill: bool,
     /// The outline around targets (`ui.show_overlay` and a nonzero
     /// `ui.highlight_ms`).
     pub outline: bool,
+    /// The notification-area icon (`ui.tray_icon`, and only for the
+    /// `diving` program, which knows where its logs and settings are).
+    pub tray: Option<TrayInfo>,
 }
 
 enum Command {
@@ -110,6 +119,8 @@ struct Shared {
     pill: Mutex<Option<Rect>>,
     /// Windows applied the capture exclusion to every window.
     excluded: AtomicBool,
+    /// The hidden window of the tray icon (0: none).
+    tray_window: AtomicIsize,
 }
 
 /// The running UI thread; dropping it closes its windows and ends it.
@@ -128,6 +139,7 @@ impl Ui {
         let shared = Arc::new(Shared {
             pill: Mutex::new(None),
             excluded: AtomicBool::new(false),
+            tray_window: AtomicIsize::new(0),
         });
         let (ready, started) = mpsc::channel();
         let thread_shared = shared.clone();
@@ -174,6 +186,12 @@ impl Ui {
     /// Whether Windows left every window here out of screen captures.
     pub fn excluded_from_capture(&self) -> bool {
         self.shared.excluded.load(Ordering::SeqCst)
+    }
+
+    /// The hidden window that owns the tray icon (its text says whether
+    /// this process shows the icon: see [`tray::SHOWING`]).
+    pub fn tray_window(&self) -> Option<isize> {
+        Some(self.shared.tray_window.load(Ordering::SeqCst)).filter(|&h| h != 0)
     }
 
     fn send(&self, command: Command) {
@@ -304,8 +322,8 @@ struct State {
 
 /// What the window procedures need; kept apart from [`State`] so they can
 /// run while a command holds it (Windows calls them re-entrantly).
-struct Ambient {
-    safety: Arc<SafetyState>,
+pub(crate) struct Ambient {
+    pub(crate) safety: Arc<SafetyState>,
     shared: Arc<Shared>,
 }
 
@@ -314,14 +332,13 @@ thread_local! {
     static AMBIENT: RefCell<Option<Ambient>> = const { RefCell::new(None) };
 }
 
-fn with_ambient(f: impl FnOnce(&Ambient)) {
+/// Run `f` with the thread's [`Ambient`], unless it is not set (or, in a
+/// re-entrant call, being set).
+pub(crate) fn with_ambient<R>(f: impl FnOnce(&Ambient) -> R) -> Option<R> {
     AMBIENT.with(|a| {
-        if let Ok(a) = a.try_borrow()
-            && let Some(a) = a.as_ref()
-        {
-            f(a)
-        }
-    });
+        let a = a.try_borrow().ok()?;
+        a.as_ref().map(f)
+    })
 }
 
 fn ui_thread(
@@ -331,16 +348,30 @@ fn ui_thread(
     shared: Arc<Shared>,
     ready: mpsc::Sender<Result<isize, String>>,
 ) {
+    // A thread with windows is a single-threaded COM apartment; the shell
+    // (opening a folder or file from the tray menu) expects one.
+    // SAFETY: paired with CoUninitialize at the end of this thread.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     // SAFETY: every window is created, used and destroyed on this thread.
     let windows = unsafe { create_windows() };
     let w = match windows {
         Ok(w) => w,
         Err(e) => {
             let _ = ready.send(Err(e));
+            if com.is_ok() {
+                // SAFETY: pairs the successful CoInitializeEx above.
+                unsafe { CoUninitialize() };
+            }
             return;
         }
     };
     shared.excluded.store(w.excluded, Ordering::SeqCst);
+    // No tray is no reason to stop: the pill and the stop keys still work.
+    if let Some(info) = settings.tray.clone()
+        && let Ok(h) = tray::create(info)
+    {
+        shared.tray_window.store(h.0 as isize, Ordering::SeqCst);
+    }
     AMBIENT.with(|a| {
         *a.borrow_mut() = Some(Ambient {
             safety,
@@ -362,16 +393,12 @@ fn ui_thread(
     });
     let _ = ready.send(Ok(w.control.0 as isize));
 
-    // SAFETY: the standard message loop of this thread.
-    unsafe {
-        let mut msg = MSG::default();
-        // GetMessageW returns -1 on error: stop then too.
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    // SAFETY: this thread's message loop.
+    unsafe { message_loop() };
 
+    // Hand the tray icon on first, so another process shows it at once.
+    tray::destroy();
+    shared.tray_window.store(0, Ordering::SeqCst);
     let state = STATE.with(|s| s.borrow_mut().take());
     AMBIENT.with(|a| a.borrow_mut().take());
     *shared.pill.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -383,6 +410,54 @@ fn ui_thread(
             }
             if let Some((font, _)) = st.font {
                 let _ = DeleteObject(HGDIOBJ(font.0));
+            }
+        }
+    }
+    if com.is_ok() {
+        // SAFETY: pairs the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// Dispatch messages until `WM_QUIT`. While another process shows the
+/// tray icon, also wait for its mutex: whichever comes first.
+///
+/// SAFETY: call on the UI thread, once.
+unsafe fn message_loop() {
+    let mut msg = MSG::default();
+    // SAFETY: the standard Win32 message loop, with valid pointers.
+    unsafe {
+        loop {
+            let wait: Option<HANDLE> = tray::waiting_on();
+            let handles = wait.map(|h| [h]);
+            let r = MsgWaitForMultipleObjectsEx(
+                handles.as_ref().map(|h| &h[..]),
+                INFINITE,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            if wait.is_some() {
+                // Index 0 is the mutex; 1 means messages.
+                if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 {
+                    tray::acquired();
+                } else if r == WAIT_FAILED {
+                    tray::give_up();
+                }
+            } else if r == WAIT_FAILED {
+                // Not expected; block on the queue instead of spinning.
+                if GetMessageW(&mut msg, None, 0, 0).0 <= 0 {
+                    return;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                continue;
+            }
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
     }
@@ -413,9 +488,9 @@ unsafe fn create_windows() -> Result<Windows, String> {
         // once outlives every UI thread safely.
         let gray = HBRUSH(GetStockObject(DKGRAY_BRUSH).0);
         let accent = HBRUSH((COLOR_HIGHLIGHT.0 + 1) as isize as *mut c_void);
-        register(inst, CONTROL_CLASS, Some(control_proc), HBRUSH::default())?;
-        register(inst, PCWSTR(pill_class.as_ptr()), Some(pill_proc), gray)?;
-        register(
+        register_class(inst, CONTROL_CLASS, Some(control_proc), HBRUSH::default())?;
+        register_class(inst, PCWSTR(pill_class.as_ptr()), Some(pill_proc), gray)?;
+        register_class(
             inst,
             PCWSTR(outline_class.as_ptr()),
             Some(default_proc),
@@ -538,8 +613,11 @@ unsafe fn create_windows() -> Result<Windows, String> {
     }
 }
 
+/// Register a window class; one already registered (by an earlier UI
+/// thread) is fine.
+///
 /// SAFETY: `name` must point to a NUL-terminated string alive for the call.
-unsafe fn register(
+pub(crate) unsafe fn register_class(
     inst: HINSTANCE,
     name: PCWSTR,
     proc: WNDPROC,
@@ -704,9 +782,7 @@ impl State {
     }
 
     fn current_pill(&self) -> Option<Rect> {
-        let mut r = None;
-        with_ambient(|a| r = *a.shared.pill.lock().unwrap_or_else(|e| e.into_inner()));
-        r
+        with_ambient(|a| *a.shared.pill.lock().unwrap_or_else(|e| e.into_inner())).flatten()
     }
 
     /// Show the pill at the top centre of the primary work area, or at the
@@ -852,6 +928,11 @@ fn primary_work_area() -> (Rect, u32) {
         };
         (work, monitor_dpi(mon))
     }
+}
+
+/// The primary monitor's DPI.
+pub(crate) fn primary_dpi() -> u32 {
+    primary_work_area().1
 }
 
 /// The DPI of the monitor that shows most of `r`.

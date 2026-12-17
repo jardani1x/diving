@@ -130,6 +130,7 @@ fn run_mcp(opts: &ServeOpts) -> ExitCode {
     while inflight.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
+    setup.engine.close();
     drop(setup);
     code
 }

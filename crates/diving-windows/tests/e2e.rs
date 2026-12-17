@@ -1090,9 +1090,10 @@ fn the_ui_thread_starts_and_stops_without_leaks() {
     let settings = Settings {
         pill: true,
         outline: true,
+        tray: None,
     };
     let cycle = |n: usize| {
-        let ui = Ui::start(safety.clone(), settings).expect("start the UI thread");
+        let ui = Ui::start(safety.clone(), settings.clone()).expect("start the UI thread");
         ui.show(&acting(Some(Rect::new(200 + n as i32, 300, 80, 30))));
         assert!(ui.pill().is_some(), "the pill shows");
         ui.show(&diving_core::platform::Activity::Idle);
@@ -1285,4 +1286,418 @@ fn the_outline_surrounds_the_target_and_lets_clicks_through() {
         during == before || during == after,
         "the outline appears in captures"
     );
+}
+
+// ------------------------------------------------------------------ tray
+
+fn tray_settings(name: &str) -> diving_windows::ui::Settings {
+    let dir = std::env::temp_dir().join(format!("diving-e2e-tray-{}-{name}", std::process::id()));
+    diving_windows::ui::Settings {
+        pill: false,
+        outline: false,
+        tray: Some(diving_windows::tray::TrayInfo {
+            logs_dir: dir.join("logs"),
+            config_file: dir.join("config.toml"),
+            stop_keys: "press Esc twice".into(),
+        }),
+    }
+}
+
+fn hwnd(h: isize) -> windows::Win32::Foundation::HWND {
+    windows::Win32::Foundation::HWND(h as *mut core::ffi::c_void)
+}
+
+/// A window's text (the tray window's says what it does with the icon).
+fn window_text(h: isize) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 256];
+    // SAFETY: a plain query with a valid buffer.
+    let n = unsafe { GetWindowTextW(hwnd(h), &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn wait_text(h: isize, want: &str) -> bool {
+    wait_for(Duration::from_secs(10), || {
+        (window_text(h) == want).then_some(())
+    })
+    .is_some()
+}
+
+/// Where the shell shows the tray icon of this window, if it has one.
+fn icon_rect(h: isize) -> Option<Rect> {
+    use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd(h),
+        uID: diving_windows::tray::TRAY_UID,
+        ..Default::default()
+    };
+    // SAFETY: a valid identifier.
+    unsafe { Shell_NotifyIconGetRect(&id) }
+        .ok()
+        .map(|r| Rect::from_ltrb(r.left, r.top, r.right, r.bottom))
+}
+
+/// Whether the session has a taskbar with a notification area.
+fn has_taskbar() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: a plain query.
+    unsafe {
+        FindWindowW(
+            windows::core::w!("Shell_TrayWnd"),
+            windows::core::PCWSTR::null(),
+        )
+    }
+    .is_ok()
+}
+
+/// The visible windows of a class that belong to this process.
+fn visible_own(class: &str) -> Vec<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
+    let mut found = Vec::new();
+    let mut after = None;
+    for _ in 0..500 {
+        // SAFETY: plain queries.
+        let Ok(h) =
+            (unsafe { FindWindowExW(None, after, windows::core::PCWSTR(class.as_ptr()), None) })
+        else {
+            break;
+        };
+        after = Some(h);
+        let mut pid = 0;
+        // SAFETY: plain queries with a valid out pointer.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(h).as_bool() {
+                found.push(h.0 as isize);
+            }
+        }
+    }
+    found
+}
+
+/// 4.4: one icon per session. The first UI thread with a tray shows it, a
+/// second stands by, and takes over the moment the first ends.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn one_tray_icon_per_session_and_the_next_takes_over() {
+    use diving_windows::tray::{NO_TASKBAR, SHOWING, STANDING_BY};
+    use diving_windows::ui::Ui;
+    let taskbar = has_taskbar();
+    let shows = if taskbar { SHOWING } else { NO_TASKBAR };
+    println!("taskbar: {taskbar}");
+    let safety = Arc::new(SafetyState::new());
+    let a = Ui::start(safety.clone(), tray_settings("a")).expect("the first UI thread");
+    let wa = a.tray_window().expect("the first tray window");
+    assert!(wait_text(wa, shows), "first: {}", window_text(wa));
+    let b = Ui::start(safety.clone(), tray_settings("b")).expect("the second UI thread");
+    let wb = b.tray_window().expect("the second tray window");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(window_text(wb), STANDING_BY);
+    if taskbar {
+        println!("the icon: {:?}", icon_rect(wa));
+        assert!(
+            icon_rect(wa).is_some(),
+            "the shell has no icon for the owner"
+        );
+        assert!(icon_rect(wb).is_none(), "the second also shows an icon");
+    }
+    assert!(a.close(), "the first UI thread ended");
+    assert!(wait_text(wb, shows), "no takeover: {}", window_text(wb));
+    if taskbar {
+        assert!(
+            icon_rect(wb).is_some(),
+            "the shell has no icon for the new owner"
+        );
+        assert!(icon_rect(wa).is_none(), "the old icon stayed");
+    }
+    assert!(b.close());
+}
+
+/// The items of the menu a tray window opens when its icon is
+/// right-clicked; the menu is then closed without choosing anything.
+fn tray_menu(w: isize) -> Vec<(String, bool)> {
+    use diving_windows::tray::{TRAY_CALLBACK, TRAY_UID};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, MF_BYPOSITION, MF_GRAYED,
+        MN_GETHMENU, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SendMessageW,
+        WM_CANCELMODE, WM_CONTEXTMENU, WM_KEYDOWN,
+    };
+    let (x, y) = (600u32, 500u32);
+    // As the shell reports a right-click (NOTIFYICON_VERSION_4).
+    // SAFETY: posting to our own window.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(w)),
+            TRAY_CALLBACK,
+            WPARAM(((y << 16) | x) as usize),
+            LPARAM(((TRAY_UID << 16) | WM_CONTEXTMENU) as isize),
+        )
+        .expect("post the click");
+    }
+    let menu = wait_for(Duration::from_secs(5), || {
+        visible_own("#32768").first().copied()
+    })
+    .expect("the menu did not open");
+    // SAFETY: asks the menu window for its menu, then reads it.
+    let items = unsafe {
+        let m =
+            HMENU(SendMessageW(hwnd(menu), MN_GETHMENU, None, None).0 as *mut core::ffi::c_void);
+        (0..GetMenuItemCount(Some(m)).max(0) as u32)
+            .map(|i| {
+                let mut buf = [0u16; 128];
+                let n = GetMenuStringW(m, i, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+                let grayed = GetMenuState(m, i, MF_BYPOSITION) & MF_GRAYED.0 != 0;
+                (String::from_utf16_lossy(&buf[..n]), grayed)
+            })
+            .collect()
+    };
+    // Close it as a click elsewhere would.
+    // SAFETY: messages to our own windows.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd(w),
+            WM_CANCELMODE,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2000,
+            None,
+        );
+    }
+    if wait_for(Duration::from_secs(2), || {
+        visible_own("#32768").is_empty().then_some(())
+    })
+    .is_none()
+    {
+        // SAFETY: a key message to the menu window of this process.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd(menu)),
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0),
+            );
+        }
+    }
+    assert!(
+        wait_for(Duration::from_secs(5), || visible_own("#32768")
+            .is_empty()
+            .then_some(()))
+        .is_some(),
+        "the menu did not close"
+    );
+    items
+}
+
+/// 4.4: the menu, opened as the shell does, says what agents are doing
+/// and offers Stop first; the command it sends for "Stop all agents" stops
+/// them, after which the menu says so and Stop is spent.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_tray_menu_stops_agents() {
+    use diving_windows::tray::{ID_STOP, STANDING_BY};
+    use diving_windows::ui::Ui;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
+    };
+    let safety = Arc::new(SafetyState::new());
+    let ui = Ui::start(safety.clone(), tray_settings("menu")).expect("the UI thread");
+    let w = ui.tray_window().expect("the tray window");
+    assert!(
+        wait_for(Duration::from_secs(10), || (window_text(w) != STANDING_BY)
+            .then_some(()))
+        .is_some(),
+        "this thread never got the icon"
+    );
+    let items = tray_menu(w);
+    println!("menu: {items:?}");
+    let names: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "No agent is acting",
+            "",
+            "&Stop all agents",
+            "",
+            "Open &logs folder",
+            "Open s&ettings",
+            "",
+            "&About Diving"
+        ]
+    );
+    assert!(items[0].1 && !items[2].1, "{items:?}");
+    assert!(!safety.is_stopped(), "closing the menu chose nothing");
+
+    // What the menu sends when "Stop all agents" is chosen.
+    // SAFETY: a message to our own window.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd(w),
+            WM_COMMAND,
+            WPARAM(ID_STOP as usize),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        );
+    }
+    assert!(safety.is_stopped(), "the tray's Stop did not stop agents");
+    assert!(
+        safety.stop_reason().contains("tray"),
+        "{}",
+        safety.stop_reason()
+    );
+    let items = tray_menu(w);
+    println!("menu while stopped: {items:?}");
+    assert_eq!(items[0].0, "Agents are stopped");
+    assert!(items[2].1, "Stop is spent while stopped: {items:?}");
+    assert!(ui.close());
+}
+
+/// Invariant 7 at the keyboard: keys go to the foreground window, so they
+/// are refused while one of Diving's is there (its hidden tray window stays
+/// in the foreground after its menu closes), whatever the engine resolved;
+/// letting go of a key still works; and the tray window ignores WM_CLOSE,
+/// so Alt+F4 cannot take the icon away.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn keys_never_reach_a_diving_window() {
+    use diving_core::error::ErrorCode;
+    use diving_core::keys::Vk;
+    use diving_windows::ui::Ui;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE,
+    };
+    let rig = Rig::new();
+    let ui = Ui::start(rig.safety.clone(), tray_settings("keys")).expect("the UI thread");
+    let w = ui.tray_window().expect("the tray window");
+    rig.platform
+        .window_action(w as i64, WindowAction::Focus)
+        .expect("put the tray window in the foreground");
+
+    let e = rig.err("key", json!({"keys": "alt+f4"}));
+    assert!(
+        e.contains("denied_by_policy") && e.contains("Diving's own windows"),
+        "{e}"
+    );
+    let a = Vk(0x41);
+    let e = rig
+        .platform
+        .send_input(&InputEvent::Key { vk: a, down: true })
+        .expect_err("a key went to Diving's window");
+    assert_eq!(e.code, ErrorCode::DeniedByPolicy, "{e:?}");
+    rig.platform
+        .send_input(&InputEvent::Key { vk: a, down: false })
+        .expect("letting go of a key is always allowed");
+
+    // SAFETY: a message to our own window.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd(w),
+            WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        );
+    }
+    // SAFETY: a plain query.
+    assert!(
+        unsafe { IsWindow(Some(hwnd(w))) }.as_bool(),
+        "WM_CLOSE destroyed the tray window"
+    );
+
+    // Back in the app, keys flow again (nothing cached the refusal).
+    rig.focus();
+    let shift = Vk(0x10);
+    rig.platform
+        .send_input(&InputEvent::Key {
+            vk: shift,
+            down: true,
+        })
+        .expect("a key to the app");
+    rig.platform
+        .send_input(&InputEvent::Key {
+            vk: shift,
+            down: false,
+        })
+        .expect("a key to the app");
+    assert!(ui.close());
+}
+
+/// 4.4: About names the version and how to stop agents.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_tray_about_box_says_how_to_stop() {
+    use diving_windows::tray::{ID_ABOUT, STANDING_BY};
+    use diving_windows::ui::Ui;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowTextW, PostMessageW, WM_CLOSE, WM_COMMAND,
+    };
+    let safety = Arc::new(SafetyState::new());
+    let ui = Ui::start(safety, tray_settings("about")).expect("the UI thread");
+    let w = ui.tray_window().expect("the tray window");
+    assert!(
+        wait_for(Duration::from_secs(10), || (window_text(w) != STANDING_BY)
+            .then_some(()))
+        .is_some()
+    );
+    // Posted: the box is modal, so a sent message would wait for it.
+    // SAFETY: posting to our own window.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(w)),
+            WM_COMMAND,
+            WPARAM(ID_ABOUT as usize),
+            LPARAM(0),
+        )
+        .expect("post");
+    }
+    let dialog = wait_for(Duration::from_secs(5), || {
+        visible_own("#32770")
+            .into_iter()
+            .find(|&d| window_text(d) == "About Diving")
+    })
+    .expect("the About box did not open");
+    // The message is the box's static text.
+    // SAFETY: plain queries on a dialog of this process.
+    let text = unsafe {
+        let mut after = None;
+        let mut all = String::new();
+        while let Ok(h) =
+            FindWindowExW(Some(hwnd(dialog)), after, windows::core::w!("Static"), None)
+        {
+            after = Some(h);
+            let mut buf = [0u16; 2048];
+            let n = GetWindowTextW(h, &mut buf).max(0) as usize;
+            all.push_str(&String::from_utf16_lossy(&buf[..n]));
+        }
+        all
+    };
+    println!("About:\n{text}");
+    // SAFETY: closing a dialog of this process.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(dialog)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    assert!(
+        wait_for(Duration::from_secs(5), || visible_own("#32770")
+            .is_empty()
+            .then_some(()))
+        .is_some(),
+        "the About box did not close"
+    );
+    assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    assert!(text.contains("press Esc twice"), "{text}");
+    assert!(text.contains("config.toml"), "{text}");
+    assert!(ui.close());
 }

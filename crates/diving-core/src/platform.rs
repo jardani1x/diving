@@ -272,6 +272,11 @@ pub trait Platform: Send + Sync {
     /// Show what the agent is doing (indicator and target outline).
     fn show_activity(&self, _activity: &Activity) {}
 
+    /// The process is about to end: close Diving's own windows (the
+    /// indicator, the outline, the tray icon) now, so none is left behind
+    /// even if something still holds the platform. Nothing starts again.
+    fn close(&self) {}
+
     /// Take the right to send input. `Busy` while another agent process holds it.
     fn acquire_actor(&self, _client: &str) -> ToolResult<()> {
         Ok(())
