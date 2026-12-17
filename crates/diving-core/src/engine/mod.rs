@@ -255,6 +255,19 @@ fn stopped_error(safety: &SafetyState) -> ToolError {
     }
 }
 
+/// The error for a ref this engine never gave out: not a UI change, but a
+/// ref from another Diving process (such as an earlier `diving call`) or a
+/// made-up one.
+fn never_issued(r: &str, next: &str) -> ToolError {
+    ToolError::new(
+        ErrorCode::StaleRef,
+        format!("{r} was never given out here: refs last only as long as the Diving process that printed them"),
+    )
+    .with_recovery(format!(
+        "{next} (Each `diving call` is a new process: use window titles, or x and y with space=screen, across calls.)"
+    ))
+}
+
 impl Drop for Engine {
     /// Write the last stops and resumes before the log closes.
     fn drop(&mut self) {
@@ -557,11 +570,15 @@ impl Engine {
         let r = tools::normalize_ref(a);
         if is_ref(&r, 'w') {
             let id = *st.windows.get(&r).ok_or_else(|| {
-                ToolError::new(
-                    ErrorCode::StaleRef,
-                    format!("{r} is not a window ref from this session"),
-                )
-                .with_recovery("Call windows to list the open windows.")
+                if st.windows.issued(&r) {
+                    ToolError::new(
+                        ErrorCode::StaleRef,
+                        format!("{r} is not a window ref from this session"),
+                    )
+                    .with_recovery("Call windows to list the open windows.")
+                } else {
+                    never_issued(&r, "Call windows to list the open windows.")
+                }
             })?;
             return wins.into_iter().find(|w| w.id == id).ok_or_else(|| {
                 ToolError::new(ErrorCode::StaleRef, format!("window {r} has been closed"))
@@ -656,7 +673,11 @@ impl Engine {
             .with_recovery("Use a ref printed by observe or find."));
         }
         let e = st.elements.get(&r).cloned().ok_or_else(|| {
-            ToolError::new(ErrorCode::StaleRef, format!("{r} is not a current ref"))
+            if st.elements.issued(&r) {
+                ToolError::new(ErrorCode::StaleRef, format!("{r} is not a current ref"))
+            } else {
+                never_issued(&r, "Call observe or find, and use a ref it prints.")
+            }
         })?;
         let node = self.platform.element_refresh(e.handle).map_err(|err| {
             if err.code == ErrorCode::StaleRef {
@@ -806,11 +827,15 @@ impl Engine {
             let r = tools::normalize_ref(r);
             if is_ref(&r, 't') {
                 let rect = *st.texts.get(&r).ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::StaleRef,
-                        format!("{r} is not a current text ref"),
-                    )
-                    .with_recovery("Call read with ocr=true again for fresh text refs.")
+                    if st.texts.issued(&r) {
+                        ToolError::new(
+                            ErrorCode::StaleRef,
+                            format!("{r} is not a current text ref"),
+                        )
+                        .with_recovery("Call read with ocr=true again for fresh text refs.")
+                    } else {
+                        never_issued(&r, "Call read with ocr=true for text refs.")
+                    }
                 })?;
                 return Ok(self.point_target(st, rect.center(), &wins, format!("text {r}")));
             }

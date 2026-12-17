@@ -31,6 +31,32 @@ in `%LOCALAPPDATA%\Diving\http-token`, readable only by your Windows account.
 
 `--fake` serves a simulated desktop instead of yours, to try a client safely.
 
+### Without MCP
+
+`diving tools` prints the tool definitions (JSON, in MCP's form), and
+`diving call <tool> [arguments]` runs one call and prints the tool's answer,
+with exit code 0 if it worked and 1 if the tool refused or failed. Arguments
+are `name=text` or `name:=json` pairs, or one JSON object (inline, `@FILE`, or
+`-` for stdin):
+
+```
+diving call windows
+diving call screenshot window=Notepad --image shot.png
+diving call window window=Notepad action=focus
+diving call type text="Hello"
+diving call click x:=640 y:=400 space=screen
+```
+
+The same settings, questions, stop and audit log apply. Each call is a Diving
+process of its own, so element refs (`e12`) from one call mean nothing to the
+next: across calls, name windows by title and use screen coordinates, or put
+several steps in one `batch` call. `diving tools --list` lists the tools by
+name.
+
+Settings: `diving config path` prints where the settings file is, `diving
+config check` checks it, and `diving config edit` opens it (Diving reads it
+when it starts).
+
 ## Stay in control
 
 - **Stop every agent:** press Esc twice quickly or Ctrl+Alt+End, click Stop on

@@ -491,7 +491,7 @@ fn command(id: u16, hwnd: HWND) {
         ID_LOGS => {
             if let Some(info) = info {
                 let _ = std::fs::create_dir_all(&info.logs_dir);
-                open(hwnd, &info.logs_dir, None);
+                open(Some(hwnd), &info.logs_dir, None);
             }
         }
         ID_SETTINGS => {
@@ -504,8 +504,8 @@ fn command(id: u16, hwnd: HWND) {
     }
 }
 
-/// Open a folder or file with its program, or say why not.
-fn open(hwnd: HWND, path: &Path, with: Option<&str>) -> bool {
+/// Open a folder or file with its program; false if it did not open.
+fn open(owner: Option<HWND>, path: &Path, with: Option<&str>) -> bool {
     let target = wide(&path.to_string_lossy());
     let (file, params) = match with {
         Some(program) => (
@@ -517,7 +517,7 @@ fn open(hwnd: HWND, path: &Path, with: Option<&str>) -> bool {
     // SAFETY: NUL-terminated strings that outlive the call.
     let r = unsafe {
         ShellExecuteW(
-            Some(hwnd),
+            owner,
             w!("open"),
             PCWSTR(file.as_ptr()),
             params
@@ -531,15 +531,23 @@ fn open(hwnd: HWND, path: &Path, with: Option<&str>) -> bool {
     r.0 as usize > 32
 }
 
-/// The settings file opens in the program the user chose for .toml files,
-/// or else Notepad. Any other file name opens in Notepad: opening a file
-/// "with its program" could run it.
-fn open_settings(hwnd: HWND, file: &Path) {
+/// Open a settings file for editing: in the program the user chose for
+/// .toml files, or else Notepad. Any other file name opens in Notepad:
+/// opening a file "with its program" could run it. False if nothing
+/// opened it. The tray menu and `diving config edit` both use this.
+pub fn open_settings_file(file: &Path) -> bool {
+    open_settings_with(None, file)
+}
+
+fn open_settings_with(owner: Option<HWND>, file: &Path) -> bool {
     let toml = file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
-    let opened = (toml && open(hwnd, file, None)) || open(hwnd, file, Some("notepad.exe"));
-    if !opened {
+    (toml && open(owner, file, None)) || open(owner, file, Some("notepad.exe"))
+}
+
+fn open_settings(hwnd: HWND, file: &Path) {
+    if !open_settings_with(Some(hwnd), file) {
         let text = wide(&format!(
             "Diving could not open its settings file:\n{}",
             file.display()

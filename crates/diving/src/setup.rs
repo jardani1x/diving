@@ -94,7 +94,7 @@ pub fn load_config(paths: &Paths, explicit: Option<&Path>) -> Result<Config, Str
 
 /// Leave a commented configuration file for the user to edit. Not being able
 /// to write it is not an error: the defaults apply either way.
-fn write_default_config(path: &Path) {
+pub(crate) fn write_default_config(path: &Path) {
     if let Some(dir) = path.parent()
         && std::fs::create_dir_all(dir).is_err()
     {

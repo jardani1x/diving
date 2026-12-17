@@ -1190,6 +1190,39 @@ fn stale_refs_are_reported() {
 }
 
 #[test]
+fn refs_this_process_never_gave_out_are_explained() {
+    let t = setup();
+    t.ok("observe", json!({})); // issues e1.., w1..
+    for (tool, args, next) in [
+        ("click", json!({"ref": "e999"}), "Call observe or find"),
+        (
+            "window",
+            json!({"window": "w99", "action": "focus"}),
+            "Call windows",
+        ),
+        ("click", json!({"ref": "t9"}), "Call read with ocr=true"),
+    ] {
+        let msg = t.err(tool, args);
+        assert!(
+            msg.contains("stale_ref") && msg.contains("never given out here"),
+            "{msg}"
+        );
+        assert!(msg.contains(next) && msg.contains("diving call"), "{msg}");
+    }
+    // A ref that was given out and then went away still reads as stale.
+    let r = ref_of(&t.ok("observe", json!({})).text, "File");
+    let h = t.fake.desk().handle_of("File").unwrap();
+    {
+        let mut d = t.fake.desk();
+        let bar = d.handle_of("Menu").unwrap();
+        d.node_mut(bar).unwrap().children.retain(|c| c.handle != h);
+    }
+    t.ok("observe", json!({}));
+    let msg = t.err("click", json!({"ref": r}));
+    assert!(!msg.contains("never given out"), "{msg}");
+}
+
+#[test]
 fn windows_launch_and_window_actions() {
     let t = setup();
     let list = t.ok("windows", json!({})).text;

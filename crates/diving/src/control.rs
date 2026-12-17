@@ -1,5 +1,6 @@
-//! `diving stop`, `diving resume` and `diving status`: the shared stop,
-//! from a terminal.
+//! The commands for a terminal, the only code that prints to stdout:
+//! `diving stop`, `resume` and `status` (the shared stop), `diving call` and
+//! `tools` (the tools without MCP), and `diving config`.
 //!
 //! `diving resume` does not resume by itself: it shows Diving's question,
 //! and only the user's own click or key press on its Resume button resumes
@@ -8,8 +9,279 @@
 
 #![allow(clippy::print_stdout)]
 
+use std::io::Read;
+use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
+
+use diving_core::config::{Config, Paths};
+use diving_core::{CancelToken, Engine, ToolOutput};
+use serde_json::{Map, Value};
+
+use crate::setup::{self, ServeOpts};
+
+/// The name `diving call` gives itself, in questions and in the log.
+pub const CALLER: &str = "diving call";
+
+/// `diving call`: one tool call, as an agent would make it. Prints the
+/// tool's answer; exits with 0 if it worked, 1 if the tool refused or
+/// failed, 2 if the call could not be made.
+pub fn call(tool: &str, args: &[String], image: Option<&Path>, opts: &ServeOpts) -> ExitCode {
+    let args = match call_args(args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let setup = match setup::build(opts, "cli") {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    setup.engine.set_client(CALLER);
+    let out = run_cancellable(&setup.engine, tool, args);
+    setup.engine.close();
+    drop(setup);
+    let out = match out {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    println!("{}", out.text);
+    let mut code = if out.is_error { 1 } else { 0 };
+    if let Some(file) = image {
+        match &out.image {
+            Some(img) => match std::fs::write(file, &img.data) {
+                Ok(()) => {
+                    let (kind, extensions) = image_kind(img.mime);
+                    eprintln!(
+                        "Saved the {}x{} {kind} image to {}",
+                        img.width,
+                        img.height,
+                        file.display()
+                    );
+                    if let Some(ext) = file.extension().map(|e| e.to_string_lossy())
+                        && !extensions.is_empty()
+                        && !extensions.iter().any(|x| ext.eq_ignore_ascii_case(x))
+                    {
+                        eprintln!(
+                            "Note: the image is {kind}, but the file name ends in .{ext} \
+                             (ask for another with format=png or format=jpeg)."
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("diving: cannot save the image to {}: {e}", file.display());
+                    code = 1;
+                }
+            },
+            None if !out.is_error => {
+                eprintln!("diving: the tool returned no image to save");
+                code = 1;
+            }
+            None => {}
+        }
+    }
+    ExitCode::from(code)
+}
+
+/// A short name for an image type, and the file extensions that suit it.
+fn image_kind(mime: &str) -> (&str, &'static [&'static str]) {
+    match mime {
+        "image/png" => ("PNG", &["png"]),
+        "image/jpeg" => ("JPEG", &["jpg", "jpeg"]),
+        other => (other, &[]),
+    }
+}
+
+/// The arguments of `diving call`: `name=text` and `name:=json` pairs, or
+/// one JSON object, given inline, as `@FILE`, or as `-` (stdin).
+fn call_args(given: &[String]) -> Result<Value, String> {
+    const EXAMPLE: &str = "such as window=Notepad or '{\"window\": \"Notepad\"}'";
+    let json = match given {
+        [] => return Ok(Value::Object(Map::new())),
+        [one] if one == "-" => {
+            let mut text = String::new();
+            std::io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|e| format!("cannot read the arguments from stdin: {e}"))?;
+            Some(text)
+        }
+        [one] if one.starts_with('@') => Some(
+            std::fs::read_to_string(&one[1..])
+                .map_err(|e| format!("cannot read the arguments from {}: {e}", &one[1..]))?,
+        ),
+        [one] if one.trim_start().starts_with('{') => Some(one.clone()),
+        _ => None,
+    };
+    if let Some(text) = json {
+        return match serde_json::from_str::<Value>(&text) {
+            Ok(v @ Value::Object(_)) => Ok(v),
+            Ok(_) => Err(format!("the arguments must be a JSON object, {EXAMPLE}")),
+            Err(e) => Err(format!("the arguments are not valid JSON ({e}), {EXAMPLE}")),
+        };
+    }
+    let mut map = Map::new();
+    for pair in given {
+        let Some((name, value)) = pair.split_once('=') else {
+            return Err(format!(
+                "`{pair}` is not an argument: give name=text or name:=json, {EXAMPLE}"
+            ));
+        };
+        let (name, value) = match name.strip_suffix(':') {
+            Some(name) => (
+                name,
+                serde_json::from_str::<Value>(value)
+                    .map_err(|e| format!("the value of {name} is not valid JSON ({e})"))?,
+            ),
+            None => (name, Value::String(value.to_string())),
+        };
+        if name.is_empty() {
+            return Err(format!("`{pair}` has no argument name"));
+        }
+        if map.insert(name.to_string(), value).is_some() {
+            return Err(format!("the argument {name} is given twice"));
+        }
+    }
+    Ok(Value::Object(map))
+}
+
+/// Run the call; Ctrl+C cancels it, as an agent's client would, so input
+/// stops and held keys are released instead of Diving ending mid-action.
+fn run_cancellable(engine: &Arc<Engine>, tool: &str, args: Value) -> Result<ToolOutput, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("cannot start: {e}"))?;
+    let cancel = CancelToken::new();
+    let (engine, tool, token) = (engine.clone(), tool.to_string(), cancel.clone());
+    runtime.block_on(async move {
+        let call = tokio::task::spawn_blocking(move || engine.call_with(&tool, args, &token));
+        tokio::pin!(call);
+        let joined = tokio::select! {
+            r = &mut call => r,
+            signal = tokio::signal::ctrl_c() => {
+                // Without a Ctrl+C handler, let the call finish.
+                if signal.is_ok() {
+                    cancel.cancel();
+                }
+                call.await
+            }
+        };
+        joined.map_err(|e| format!("the call failed: {e}"))
+    })
+}
+
+/// `diving tools`: the tools agents get, as JSON in MCP's form, or one line
+/// each.
+pub fn tools(list: bool) -> ExitCode {
+    if list {
+        for d in diving_core::tools::definitions() {
+            println!("{:<12} {}", d.name, d.title);
+        }
+        return ExitCode::SUCCESS;
+    }
+    match serde_json::to_string_pretty(&crate::mcp::tool_list()) {
+        Ok(json) => {
+            println!("{json}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("diving: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// `diving config path`.
+pub fn config_path() -> ExitCode {
+    let file = Paths::current().config_file();
+    println!("{}", file.display());
+    if !file.exists() {
+        eprintln!(
+            "It does not exist yet: Diving writes it, with comments, when it first starts, \
+             and `diving config edit` writes it now."
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// `diving config check [FILE]`: 0 if the settings are valid (or there are
+/// none yet, so the defaults apply), 1 if not.
+pub fn config_check(file: Option<&Path>) -> ExitCode {
+    let own = file.is_none();
+    let file = file.map_or_else(|| Paths::current().config_file(), Path::to_path_buf);
+    if !file.exists() {
+        if own {
+            println!(
+                "There is no settings file yet ({}): Diving's defaults apply.",
+                file.display()
+            );
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("diving: {} does not exist", file.display());
+        return ExitCode::from(1);
+    }
+    match Config::load(&file) {
+        Ok(c) => {
+            println!("The settings in {} are valid.", file.display());
+            println!(
+                "Profile: {}{}",
+                c.policy.profile.as_str(),
+                if c.policy.dry_run {
+                    " (dry run: agents' actions are not carried out)"
+                } else {
+                    ""
+                }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("diving: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `diving config edit`: open the settings file, writing the commented
+/// defaults first if there is none.
+pub fn config_edit() -> ExitCode {
+    let file = Paths::current().config_file();
+    setup::write_default_config(&file);
+    if !file.exists() {
+        eprintln!("diving: cannot write {}", file.display());
+        return ExitCode::from(1);
+    }
+    if !open_in_editor(&file) {
+        eprintln!(
+            "diving: cannot open {}: open it with any text editor",
+            file.display()
+        );
+        return ExitCode::from(1);
+    }
+    println!("Opened {}.", file.display());
+    println!(
+        "Diving reads its settings when it starts: after saving, run `diving config check`, \
+         then restart your agent apps."
+    );
+    ExitCode::SUCCESS
+}
+
+#[cfg(windows)]
+fn open_in_editor(file: &Path) -> bool {
+    diving_windows::tray::open_settings_file(file)
+}
+
+#[cfg(not(windows))]
+fn open_in_editor(_file: &Path) -> bool {
+    false
+}
 
 #[cfg(windows)]
 pub fn stop() -> ExitCode {

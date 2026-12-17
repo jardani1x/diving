@@ -9,6 +9,7 @@ mod http;
 mod mcp;
 mod setup;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -51,6 +52,57 @@ enum Command {
     },
     /// Show whether agents are stopped and which one is acting.
     Status,
+    /// Run one tool call as an agent would, and print the tool's answer.
+    /// The same settings, questions and audit log apply as for agents.
+    /// Exits with 0 if it worked, 1 if the tool refused or failed, 2 if the
+    /// call could not be made. Ctrl+C cancels it.
+    ///
+    /// Each call is a Diving process of its own: element refs (e12) and
+    /// screenshot coordinates from one call mean nothing to the next. Across
+    /// calls, name windows by title and use x and y with space=screen; for
+    /// several steps in one process, use the batch tool.
+    Call {
+        /// The tool (`diving tools --list` lists them).
+        tool: String,
+        /// Its arguments: name=text and name:=json pairs, such as
+        /// `window=Notepad all_windows:=true`; or one JSON object, inline,
+        /// as @FILE, or - to read it from stdin (handy when a shell changes
+        /// the quotes in JSON).
+        #[arg(value_name = "ARGS")]
+        args: Vec<String>,
+        /// Save the image the tool returns (such as a screenshot) to FILE.
+        #[arg(long, value_name = "FILE")]
+        image: Option<PathBuf>,
+        #[command(flatten)]
+        opts: ServeOpts,
+    },
+    /// Print the tools agents get, as JSON in MCP's form: for agent apps
+    /// that run `diving call` instead of connecting over MCP.
+    Tools {
+        /// One line per tool instead: its name and title.
+        #[arg(long)]
+        list: bool,
+    },
+    /// Show, check or open Diving's settings file.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Print where Diving's settings file is.
+    Path,
+    /// Check a settings file (Diving's own unless FILE is given) and say
+    /// what is wrong with it. Exits with 1 if it is not valid.
+    Check {
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
+    /// Open Diving's settings file in an editor, writing the commented
+    /// defaults first if it does not exist yet.
+    Edit,
 }
 
 fn main() -> ExitCode {
@@ -62,6 +114,18 @@ fn main() -> ExitCode {
         Command::Stop => control::stop(),
         Command::Resume { timeout } => control::resume(Duration::from_secs(timeout)),
         Command::Status => control::status(),
+        Command::Call {
+            tool,
+            args,
+            image,
+            opts,
+        } => control::call(&tool, &args, image.as_deref(), &opts),
+        Command::Tools { list } => control::tools(list),
+        Command::Config { action } => match action {
+            ConfigAction::Path => control::config_path(),
+            ConfigAction::Check { file } => control::config_check(file.as_deref()),
+            ConfigAction::Edit => control::config_edit(),
+        },
     }
 }
 

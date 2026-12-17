@@ -81,6 +81,7 @@ question stays open and its status line names what it ignored.
 | 5.1 | Restart Windows Explorer (Task Manager) | The icon comes back within a few seconds |
 | 5.2 | Connect two agents, then end the first agent app | One icon all along; it stays when the first app ends |
 | 5.3 | Open logs folder; Open settings; About Diving | Explorer opens the logs; the settings open in your `.toml` editor or Notepad; About says how to stop and resume |
+| 5.4 | In a terminal, with no settings file: `diving config edit` | The commented defaults are written and open in your `.toml` editor or Notepad; the command says to run `diving config check` |
 
 ## 6. Privacy
 
