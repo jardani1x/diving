@@ -343,10 +343,17 @@ fn open_in_editor(_file: &Path) -> bool {
 
 #[cfg(windows)]
 pub fn stop() -> ExitCode {
-    match diving_windows::StopBridge::open() {
-        Ok(bridge) => {
+    // Only an event some Diving process holds outlives this command.
+    match diving_windows::StopBridge::open_existing() {
+        Ok(Some(bridge)) => {
             bridge.signal("the `diving stop` command");
             println!("Stopped every agent that uses Diving.");
+            ExitCode::SUCCESS
+        }
+        Ok(None) => {
+            println!(
+                "No agent is using Diving now, so there is nothing to stop. A stop lasts while a Diving process runs: an agent app that starts Diving later starts unstopped."
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {

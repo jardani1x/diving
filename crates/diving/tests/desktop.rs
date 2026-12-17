@@ -797,10 +797,10 @@ async fn diving_doctor_finds_this_desktop_ready() {
         "{report:#}"
     );
 
-    // A stop shows, with its reason and the way to resume.
-    diving_windows::StopBridge::open()
-        .unwrap()
-        .signal("a test of `diving doctor`");
+    // A stop shows, with its reason and the way to resume. The shared stop
+    // lasts only while some process holds it: this test, until the end.
+    let bridge = diving_windows::StopBridge::open().unwrap();
+    bridge.signal("a test of `diving doctor`");
     let json = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
         .args(["doctor", "--json"])
         .env("DIVING_HOME", &home.0)
@@ -823,4 +823,50 @@ async fn diving_doctor_finds_this_desktop_ready() {
             && stop["fix"].as_str().unwrap().contains("diving resume"),
         "{stop:#}"
     );
+    bridge.reset();
+}
+
+/// `diving stop` signals the stop the running Diving processes share. With
+/// none running there is no stop to keep, and it says so instead of
+/// claiming one that would end with the command.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn diving_stop_says_when_there_is_nothing_to_stop() {
+    let _reset = ResetStop;
+    let stop = || {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+            .arg("stop")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // A process holds the stop (this test): it binds, with its reason.
+    let bridge = diving_windows::StopBridge::open().unwrap();
+    bridge.reset();
+    let said = stop();
+    assert!(said.contains("Stopped every agent"), "{said}");
+    assert!(bridge.is_signaled(), "diving stop did not stop");
+    assert_eq!(bridge.reason(), "the `diving stop` command");
+    bridge.reset();
+    drop(bridge);
+
+    // No process holds it.
+    if diving_windows::StopBridge::open_existing()
+        .unwrap()
+        .is_some()
+    {
+        println!("another Diving process is running: skipped the case with none");
+        return;
+    }
+    let said = stop();
+    assert!(said.contains("nothing to stop"), "{said}");
+    assert!(
+        diving_windows::StopBridge::open_existing()
+            .unwrap()
+            .is_none(),
+        "diving stop left a stop event behind"
+    );
+    println!("checked `diving stop` with no Diving process running");
 }

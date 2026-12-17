@@ -93,7 +93,8 @@ Limits to know:
   action are input made by programs, so they cannot answer them: use Tab to
   reach a button, then Space.
 - A stop lasts while any Diving process runs. When every agent app has
-  closed its Diving server, the next one starts unstopped.
+  closed its Diving server, the next one starts unstopped, and until then
+  `diving stop` says there is nothing to stop.
 
 ## When something does not work
 
