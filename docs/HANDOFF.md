@@ -469,8 +469,8 @@ Each step has **Do**, **Verify** and, where needed, **Done when**.
   processes either). `Platform::close` ends the UI (and hands the icon on)
   before the servers exit; a new server mode must call `Engine::close`.
 - The tray window's text says what the process does with the icon
-  (`tray::SHOWING`, `NO_TASKBAR`, `STANDING_BY`): `diving doctor` (5.2)
-  should report it, since a tray that fails to start is otherwise silent.
+  (`tray::SHOWING`, `NO_TASKBAR`, `STANDING_BY`); `diving doctor`
+  reports it (`doctor::tray_windows`).
 
 - `confirm::ask(&Question, end) -> Asked` shows a question on the calling
   thread and returns the choice, `TimedOut`, `Ended` (when `end()` turned

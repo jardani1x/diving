@@ -94,3 +94,11 @@ Limits to know:
   reach a button, then Space.
 - A stop lasts while any Diving process runs. When every agent app has
   closed its Diving server, the next one starts unstopped.
+
+## When something does not work
+
+Run `diving doctor`. It checks the settings, the audit log folder, your
+desktop session, screen scaling, UI Automation, screen capture, the
+emergency stop keys, text recognition, the stop and the tray icon, and says
+how to fix what is wrong. It exits with 1 if a check failed; `--json` gives
+the same report for scripts. The checks change nothing you would notice.

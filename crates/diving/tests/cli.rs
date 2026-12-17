@@ -214,3 +214,94 @@ fn config_path_and_check() {
     assert_eq!(o.status.code(), Some(1), "{o:?}");
     assert!(err(&o).contains("polcy"), "{}", err(&o));
 }
+
+/// The doctor's checks that need no desktop, as JSON: (name, status).
+fn doctor(home: &Path) -> (Option<i32>, Value) {
+    let o = diving(home, &["doctor", "--fake", "--json"]);
+    let report: Value = serde_json::from_slice(&o.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}\n{}", out(&o), err(&o)));
+    (o.status.code(), report)
+}
+
+fn status_of<'a>(report: &'a Value, name: &str) -> &'a str {
+    report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == name)
+        .and_then(|c| c["status"].as_str())
+        .unwrap_or("missing")
+}
+
+#[test]
+fn doctor_reports_each_check_and_fails_on_what_breaks_diving() {
+    let home = Home::new("cli-doctor");
+    let (code, report) = doctor(&home.0);
+    assert_eq!(code, Some(0), "{report:#}");
+    assert_eq!(report["failed"], 0, "{report:#}");
+    for name in [
+        "settings",
+        "audit log",
+        "desktop",
+        "screens",
+        "ui automation",
+        "capture",
+    ] {
+        assert_eq!(status_of(&report, name), "ok", "{name}: {report:#}");
+    }
+    assert_eq!(status_of(&report, "simulated"), "note");
+    assert!(
+        !home.0.join("config.toml").exists(),
+        "the doctor writes no settings"
+    );
+
+    // No emergency stop key: a warning, not a failure.
+    let file = home.0.join("config.toml");
+    std::fs::write(&file, "[stop]\ndouble_escape = false\nhotkey = \"\"\n").unwrap();
+    let (code, report) = doctor(&home.0);
+    assert_eq!(code, Some(0), "{report:#}");
+    assert_eq!(status_of(&report, "stop keys"), "warn", "{report:#}");
+
+    // Settings Diving would refuse: a failure, with the way to fix it.
+    std::fs::write(&file, "[policy]\nconfirm_timeout_secs = 2\n").unwrap();
+    let (code, report) = doctor(&home.0);
+    assert_eq!(code, Some(1), "{report:#}");
+    assert_eq!(status_of(&report, "settings"), "fail", "{report:#}");
+    let settings = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "settings")
+        .unwrap();
+    assert!(
+        settings["found"]
+            .as_str()
+            .unwrap()
+            .contains("between 5 and 3600")
+            && settings["fix"]
+                .as_str()
+                .unwrap()
+                .contains("diving config edit"),
+        "{settings:#}"
+    );
+    std::fs::remove_file(&file).unwrap();
+
+    // An audit log folder that cannot be written: Diving would not start.
+    let logs = home.0.join("logs");
+    let _ = std::fs::remove_dir_all(&logs);
+    std::fs::write(&logs, "not a folder").unwrap();
+    let (code, report) = doctor(&home.0);
+    assert_eq!(code, Some(1), "{report:#}");
+    assert_eq!(status_of(&report, "audit log"), "fail", "{report:#}");
+
+    // The text form names the failure and its fix.
+    let o = diving(&home.0, &["doctor", "--fake"]);
+    assert_eq!(o.status.code(), Some(1));
+    let text = out(&o);
+    assert!(
+        text.contains("FAIL  audit log")
+            && text.contains("Fix: ")
+            && text.contains("1 check failed"),
+        "{text}"
+    );
+}

@@ -26,6 +26,8 @@ mod desktop;
 #[cfg(windows)]
 mod display;
 #[cfg(windows)]
+pub mod doctor;
+#[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
 mod input;

@@ -5,6 +5,7 @@
 #![deny(clippy::print_stdout)]
 
 mod control;
+mod doctor;
 mod http;
 mod mcp;
 mod setup;
@@ -88,6 +89,16 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    /// Check whether Diving can work on this computer, and say how to fix
+    /// what is wrong. Exits with 1 if a check failed. The checks change
+    /// nothing you would notice.
+    Doctor {
+        /// Print the results as JSON.
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        opts: ServeOpts,
+    },
 }
 
 #[derive(Subcommand)]
@@ -121,6 +132,7 @@ fn main() -> ExitCode {
             opts,
         } => control::call(&tool, &args, image.as_deref(), &opts),
         Command::Tools { list } => control::tools(list),
+        Command::Doctor { json, opts } => control::doctor(json, &opts),
         Command::Config { action } => match action {
             ConfigAction::Path => control::config_path(),
             ConfigAction::Check { file } => control::config_check(file.as_deref()),

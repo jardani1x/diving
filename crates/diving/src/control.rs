@@ -1,6 +1,6 @@
 //! The commands for a terminal, the only code that prints to stdout:
 //! `diving stop`, `resume` and `status` (the shared stop), `diving call` and
-//! `tools` (the tools without MCP), and `diving config`.
+//! `tools` (the tools without MCP), `diving config` and `diving doctor`.
 //!
 //! `diving resume` does not resume by itself: it shows Diving's question,
 //! and only the user's own click or key press on its Resume button resumes
@@ -19,6 +19,7 @@ use diving_core::config::{Config, Paths};
 use diving_core::{CancelToken, Engine, ToolOutput};
 use serde_json::{Map, Value};
 
+use crate::doctor::{Check, Status};
 use crate::setup::{self, ServeOpts};
 
 /// The name `diving call` gives itself, in questions and in the log.
@@ -196,6 +197,63 @@ pub fn tools(list: bool) -> ExitCode {
             eprintln!("diving: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// `diving doctor`: every check, as text or JSON. Exits with 1 if one
+/// failed.
+pub fn doctor(as_json: bool, opts: &ServeOpts) -> ExitCode {
+    let checks = crate::doctor::run(opts);
+    let count = |s: Status| checks.iter().filter(|c| c.status == s).count();
+    let (failed, warnings) = (count(Status::Fail), count(Status::Warn));
+    if as_json {
+        let report = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "checks": checks.iter().map(Check::to_json).collect::<Vec<_>>(),
+            "failed": failed,
+            "warnings": warnings,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else {
+        println!(
+            "Diving {}: checking this computer",
+            env!("CARGO_PKG_VERSION")
+        );
+        let width = checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
+        for c in &checks {
+            let tag = match c.status {
+                Status::Ok => "ok",
+                Status::Note => "note",
+                Status::Warn => "WARN",
+                Status::Fail => "FAIL",
+            };
+            println!("  {tag:<4}  {:<width$}  {}", c.name, c.found);
+            if let Some(fix) = &c.fix {
+                println!("  {:<4}  {:<width$}  Fix: {fix}", "", "");
+            }
+        }
+        println!();
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        println!(
+            "{}",
+            match (failed, warnings) {
+                (0, 0) => "Everything Diving needs is in place.".to_string(),
+                (0, w) => format!("Diving can work here; see the warning{} above.", s(w)),
+                (f, _) => format!(
+                    "{f} check{} failed: Diving cannot work as intended until {} fixed.",
+                    s(f),
+                    if f == 1 { "it is" } else { "they are" }
+                ),
+            }
+        );
+    }
+    if failed > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

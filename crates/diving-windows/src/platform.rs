@@ -238,6 +238,42 @@ impl WindowsPlatform {
         }
     }
 
+    /// For `diving doctor`: arm the hooks if they are not running, send one
+    /// event of Diving's own that changes nothing (the pointer moves to
+    /// where it already is), and wait up to `wait` for the hooks to see it.
+    /// Returns how long that took. Only what the hooks saw counts: the user
+    /// nudging the mouse meanwhile does not fail the check.
+    pub fn hook_check(&self, wait: Duration) -> Result<Duration, String> {
+        {
+            let mut armed = lock(&self.armed);
+            if !armed.as_ref().is_some_and(|a| a.hooks.is_running()) {
+                self.arm(&mut armed).map_err(|e| e.message.clone())?;
+            }
+        }
+        let seen = || {
+            lock(&self.armed)
+                .as_ref()
+                .map_or(0, |a| a.shared.last_ours_ms())
+        };
+        let before = seen();
+        let at = input::cursor_pos().map_err(|e| e.message)?;
+        let start = Instant::now();
+        let sent = self.input.send(&InputEvent::MouseMove(at));
+        while start.elapsed() < wait {
+            if seen() != before {
+                return Ok(start.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(match sent {
+            Err(e) => format!("Diving could not send its test input: {}", e.message),
+            Ok(()) => format!(
+                "the hooks did not see Diving's own test input within {} ms",
+                wait.as_millis()
+            ),
+        })
+    }
+
     /// Before injected input: the hooks must be running and still seeing
     /// Diving's own events. Windows removes a low-level hook without notice
     /// when it once answers too slowly; that is noticed here and the hooks

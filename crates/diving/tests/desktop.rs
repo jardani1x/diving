@@ -745,3 +745,82 @@ async fn diving_resume_asks_and_only_the_user_can_answer() {
     assert!(bridge.is_signaled(), "a script resumed the agents");
     assert!(question_of(pid).is_none(), "the question stayed");
 }
+
+/// `diving doctor` on the runner's desktop: every check Diving needs passes,
+/// and the hook check sees input. Its report is printed for the CI log.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "drives the real desktop; run on the CI runner"]
+async fn diving_doctor_finds_this_desktop_ready() {
+    let _reset = ResetStop;
+    let home = Home::new("doctor");
+    let text = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .arg("doctor")
+        .env("DIVING_HOME", &home.0)
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&text.stdout));
+    assert!(text.status.success(), "{text:?}");
+
+    let json = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(["doctor", "--json"])
+        .env("DIVING_HOME", &home.0)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&json.stdout).expect("a JSON report");
+    assert_eq!(report["failed"], 0, "{report:#}");
+    let checks = report["checks"].as_array().unwrap();
+    let check = |name: &str| {
+        checks
+            .iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} check: {report:#}"))
+    };
+    for name in [
+        "settings",
+        "audit log",
+        "session",
+        "dpi",
+        "desktop",
+        "screens",
+        "ui automation",
+        "capture",
+        "emergency stop",
+        "stop",
+    ] {
+        assert_eq!(check(name)["status"], "ok", "{name}: {report:#}");
+    }
+    assert!(
+        check("emergency stop")["found"]
+            .as_str()
+            .unwrap()
+            .contains("input hooks see input"),
+        "{report:#}"
+    );
+
+    // A stop shows, with its reason and the way to resume.
+    diving_windows::StopBridge::open()
+        .unwrap()
+        .signal("a test of `diving doctor`");
+    let json = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(["doctor", "--json"])
+        .env("DIVING_HOME", &home.0)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&json.stdout).expect("a JSON report");
+    let stop = report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "stop")
+        .cloned()
+        .unwrap();
+    assert_eq!(stop["status"], "warn", "{stop:#}");
+    assert!(
+        stop["found"]
+            .as_str()
+            .unwrap()
+            .contains("a test of `diving doctor`")
+            && stop["fix"].as_str().unwrap().contains("diving resume"),
+        "{stop:#}"
+    );
+}
