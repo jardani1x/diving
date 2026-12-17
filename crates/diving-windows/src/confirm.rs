@@ -710,6 +710,9 @@ fn tick(window: HWND, end: &dyn Fn() -> bool) -> Option<Outcome> {
         }
     });
     set_armed(window, settled.is_some_and(|s| s >= ARM_DELAY));
+    if in_front {
+        keep_focus(window);
+    }
     let secs = (timeout - elapsed).as_millis().div_ceil(1000);
     let changed = DIALOG.with(|d| {
         let mut d = d.borrow_mut();
@@ -770,6 +773,27 @@ fn set_armed(window: HWND, on: bool) {
             if let Ok(b) = GetDlgItem(Some(window), id) {
                 let _ = EnableWindow(b, on);
             }
+        }
+    }
+}
+
+/// Put back the focus where the user's own input (or Diving) put it, when
+/// something else moved it: a button takes the focus when a program sends
+/// it `BM_CLICK`, and a program attached to this thread's input can call
+/// `SetFocus`. Only while the question is in front (`SetFocus` activates).
+fn keep_focus(window: HWND) {
+    let Some(user) = DIALOG.with(|d| d.borrow().as_ref().map(|d| d.user_focus)) else {
+        return;
+    };
+    // SAFETY: plain queries and our own controls, on their thread.
+    unsafe {
+        let focus = GetFocus();
+        match user {
+            Some(u) if focus == u => {}
+            Some(u) if IsWindowEnabled(u).as_bool() => {
+                let _ = SetFocus(Some(u));
+            }
+            _ => focus_default(window),
         }
     }
 }

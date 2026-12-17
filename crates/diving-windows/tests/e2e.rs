@@ -1910,6 +1910,10 @@ fn a_confirmation_counts_only_the_users_own_press() {
         SendMessageW(hwnd(allow), BM_CLICK, None, None);
     }
     q.shows(NotTheUser::Sent, "BM_CLICK on Allow");
+    // A button takes the focus when it handles BM_CLICK; the question puts
+    // it back where the user left it.
+    let back = wait_for(Duration::from_secs(2), || (q.focus() == deny).then_some(()));
+    assert!(back.is_some(), "BM_CLICK left the focus on Allow");
 
     let (wp, lp) = command(ID_ALLOW, allow);
     unsafe {
