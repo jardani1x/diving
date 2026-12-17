@@ -28,5 +28,8 @@ diving-windows.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "time", "net", "io-util"] }
 rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows.workspace = true
+
 [build-dependencies]
 embed-manifest = "1.5.1"
