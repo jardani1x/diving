@@ -51,8 +51,8 @@ in `%LOCALAPPDATA%\Diving\http-token`, readable only by your Windows account.
   interrupts an agent's typing or clicking. Agents act again only after you
   have left the mouse and keyboard alone for a moment.
 - **See what is happening:** `diving status` says whether agents are stopped and
-  which agent is acting. Every tool call is logged as JSON lines in
-  `%LOCALAPPDATA%\Diving\logs`.
+  which agent is acting. Every tool call, stop (with its reason) and resume
+  is logged as JSON lines in `%LOCALAPPDATA%\Diving\logs`.
 - **Settings:** `%APPDATA%\Diving\config.toml`, written with comments on first
   start.
 

@@ -181,6 +181,7 @@ pub struct SafetyState {
     user_input_count: AtomicU64,
     hooks_alive: AtomicBool,
     listener: Mutex<Option<SafetyListener>>,
+    observer: Mutex<Option<SafetyListener>>,
 }
 
 impl Default for SafetyState {
@@ -199,6 +200,7 @@ impl SafetyState {
             user_input_count: AtomicU64::new(0),
             hooks_alive: AtomicBool::new(false),
             listener: Mutex::new(None),
+            observer: Mutex::new(None),
         }
     }
 
@@ -211,8 +213,12 @@ impl SafetyState {
         let effective = {
             let mut r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
             // Under the lock, so two racing stops cannot both count as first.
-            if !self.stopped.swap(true, Ordering::SeqCst) || r.is_empty() {
+            let was = self.stopped.swap(true, Ordering::SeqCst);
+            if !was || r.is_empty() {
                 *r = reason.to_string();
+            }
+            if !was {
+                self.observe(Some(r.as_str()));
             }
             r.clone()
         };
@@ -223,7 +229,9 @@ impl SafetyState {
         {
             let mut r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
             r.clear();
-            self.stopped.store(false, Ordering::SeqCst);
+            if self.stopped.swap(false, Ordering::SeqCst) {
+                self.observe(None);
+            }
         }
         self.notify(None);
     }
@@ -231,6 +239,33 @@ impl SafetyState {
     /// Set (or clear) the listener told about every stop and resume.
     pub fn set_listener(&self, listener: Option<SafetyListener>) {
         *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = listener;
+    }
+
+    /// Set (or clear) the observer told once per change, in order: the
+    /// reason when agents become stopped, `None` when they are resumed. If
+    /// they are stopped already, it is told the reason at once. It runs
+    /// under the stop's own lock, so it must be quick and must not call
+    /// back here (the audit log hands it to a writer thread:
+    /// [`crate::audit::stop_recorder`]).
+    pub fn set_observer(&self, observer: Option<SafetyListener>) {
+        // The reason lock first, as in `stop` and `resume`: no change can
+        // slip between setting the observer and telling it the state.
+        let r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = observer;
+        if self.stopped.load(Ordering::SeqCst) {
+            self.observe(Some(r.as_str()));
+        }
+    }
+
+    fn observe(&self, reason: Option<&str>) {
+        let o = self
+            .observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(o) = o {
+            o(reason);
+        }
     }
 
     fn notify(&self, reason: Option<&str>) {
@@ -559,6 +594,45 @@ mod tests {
         s.stop("unheard");
         assert_eq!(seen.lock().unwrap().len(), 3);
         assert_eq!(s.stop_reason(), "unheard");
+    }
+
+    #[test]
+    fn the_observer_hears_each_change_once() {
+        let s = SafetyState::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        s.set_observer(Some(Arc::new(move |reason: Option<&str>| {
+            log.lock().unwrap().push(reason.map(str::to_string))
+        })));
+        s.resume(); // not stopped: no change
+        s.stop("Esc was pressed twice");
+        s.stop("the stop hotkey was pressed"); // already stopped
+        s.resume();
+        s.resume();
+        s.stop("the `diving stop` command");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Some("Esc was pressed twice".to_string()),
+                None,
+                Some("the `diving stop` command".to_string()),
+            ]
+        );
+
+        // A new observer hears the stop in force; a cleared one, nothing.
+        let later = Arc::new(Mutex::new(Vec::new()));
+        let log = later.clone();
+        s.set_observer(Some(Arc::new(move |reason: Option<&str>| {
+            log.lock().unwrap().push(reason.map(str::to_string))
+        })));
+        assert_eq!(
+            *later.lock().unwrap(),
+            vec![Some("the `diving stop` command".to_string())]
+        );
+        s.set_observer(None);
+        s.resume();
+        assert_eq!(later.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 3);
     }
 
     #[test]

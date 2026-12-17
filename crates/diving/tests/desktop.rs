@@ -239,6 +239,33 @@ async fn diving_stop_ends_a_running_call() {
         !typed.contains(&long),
         "typing went on after the stop: {typed}"
     );
+
+    // The server's log has the stop, with its reason, and the resume.
+    let t = Instant::now();
+    let changes = loop {
+        let changes: Vec<Value> = common::log_records(&d._home.0)
+            .into_iter()
+            .filter(|r| r["type"] == "stop" || r["type"] == "resume")
+            .collect();
+        if changes.len() >= 2 || t.elapsed() > Duration::from_secs(5) {
+            break changes;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let seen: Vec<(&str, &str)> = changes
+        .iter()
+        .map(|r| {
+            (
+                r["type"].as_str().unwrap_or(""),
+                r["reason"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    println!("stops and resumes in the log: {seen:?}");
+    assert_eq!(
+        seen,
+        [("stop", "the `diving stop` command"), ("resume", "")]
+    );
 }
 
 /// A `diving mcp` process with no fixture: an agent connection.

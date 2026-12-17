@@ -586,6 +586,60 @@ fn presses_ignored_while_asking_are_logged() {
 }
 
 #[test]
+fn stops_and_resumes_are_logged() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    // Stopped before the engine starts: logged when it does.
+    safety.stop("the emergency stop was pressed");
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "stops", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake, safety.clone(), Config::default(), log);
+    safety.stop("Esc was pressed twice"); // already stopped: no record
+    safety.resume();
+    safety.resume(); // not stopped: no record
+    safety.stop("the `diving stop` command");
+    drop(engine); // writes what is queued, then lets go of the log
+    let read = || -> Vec<Value> {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["type"] == "stop" || v["type"] == "resume")
+            .collect()
+    };
+    let events = read();
+    let seen: Vec<(&str, &str)> = events
+        .iter()
+        .map(|v| {
+            (
+                v["type"].as_str().unwrap(),
+                v["reason"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("stop", "the emergency stop was pressed"),
+            ("resume", ""),
+            ("stop", "the `diving stop` command"),
+        ]
+    );
+    for v in &events {
+        assert_eq!(v["session"], "stops");
+        assert!(v["ts"].as_str().is_some_and(|t| t.ends_with('Z')), "{v}");
+    }
+    // Once the engine is gone, nothing more is written.
+    safety.resume();
+    assert_eq!(read().len(), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn allow_for_session_belongs_to_one_connection_and_ends_with_it() {
     let dir = std::env::temp_dir().join(format!(
         "diving-engine-test-{}",

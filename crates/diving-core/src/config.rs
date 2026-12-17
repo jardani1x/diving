@@ -397,8 +397,10 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.policy.confirm_timeout_secs == 0 || self.policy.confirm_timeout_secs > 3600 {
-            return Err("policy.confirm_timeout_secs must be between 1 and 3600".into());
+        // A question takes a second in front before it can be answered
+        // (diving-windows `ARM_DELAY`): a shorter wait could only deny.
+        if !(5..=3600).contains(&self.policy.confirm_timeout_secs) {
+            return Err("policy.confirm_timeout_secs must be between 5 and 3600".into());
         }
         if self.policy.max_actions_per_minute == 0 {
             return Err("policy.max_actions_per_minute must be at least 1".into());
@@ -526,7 +528,7 @@ dry_run = false
 # Allow real mouse and keyboard input. false = accessibility actions only,
 # which never move your pointer (some apps then cannot be operated).
 allow_input = true
-# Seconds a confirmation waits for you before it counts as "deny".
+# Seconds a confirmation waits for you before it counts as "deny" (5 to 3600).
 confirm_timeout_secs = 60
 max_actions_per_minute = 120
 max_type_chars = 10000
@@ -647,6 +649,19 @@ mod tests {
         assert!(key.is_err());
         let off = Config::from_toml("[stop]\nhotkey = \"\"\n", Path::new("c.toml"));
         assert!(off.is_ok(), "an empty hotkey turns it off");
+        // Too short to answer: the question needs a second in front first.
+        for secs in [0, 4, 3601] {
+            let t = Config::from_toml(
+                &format!("[policy]\nconfirm_timeout_secs = {secs}\n"),
+                Path::new("c.toml"),
+            );
+            assert!(
+                t.unwrap_err().to_string().contains("between 5 and 3600"),
+                "{secs}"
+            );
+        }
+        let five = Config::from_toml("[policy]\nconfirm_timeout_secs = 5\n", Path::new("c.toml"));
+        assert!(five.is_ok());
     }
 
     #[test]

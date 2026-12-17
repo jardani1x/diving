@@ -833,7 +833,10 @@ impl State {
             }
             Command::Show(Activity::Idle) => {
                 self.hide_outline();
-                if self.current_pill().is_some() {
+                // After its Stop, the pill keeps offering "Resume…" for its
+                // own, longer while: the action that the stop cut short ends
+                // with this Idle, and must not cut that short too.
+                if self.current_pill().is_some() && !PILL_RESUMES.get() {
                     // SAFETY: a timer on our own window.
                     unsafe {
                         SetTimer(Some(self.pill), HIDE_TIMER, LINGER.as_millis() as u32, None);

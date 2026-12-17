@@ -1213,6 +1213,16 @@ fn the_pill_stop_button_stops_agents() {
     assert!(button.enabled);
     let msg = rig.err("observe", json!({}));
     assert!(msg.contains("stopped"), "{msg}");
+    // The action the stop cut short ends (Idle), but the pill keeps
+    // offering Resume for longer than its usual linger (2.5 s).
+    rig.platform
+        .show_activity(&diving_core::platform::Activity::Idle);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        own_windows(&rig.platform, PILL_CLASS).len(),
+        1,
+        "the pill went with the action"
+    );
 
     // 4.8: the pill's Resume only asks. The question takes the pill's
     // place, and a program's click on its Resume button is ignored.

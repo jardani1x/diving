@@ -52,6 +52,9 @@ the audit log lists them. A timeout, a stop or a cancelled call denies.
 After a stop, the tray's "Resume agents…", the pill's "Resume…" (for 8 s
 after its Stop) and `diving resume` each ask the same kind of question,
 one at a time per session; only the user's own press on Resume resumes.
+Every Diving process records each stop (with its reason) and resume in
+its audit log, from a thread of its own, so the keyboard hook that stops
+never waits for the disk.
 
 Agents connect over MCP [CI]: `diving mcp` (stdio, one process per agent)
 and `diving serve` (Streamable HTTP on loopback, bearer token, `Host` and
@@ -68,8 +71,6 @@ What does not exist yet, and what that means:
 - A stop is not kept once every Diving process has ended: the named stop
   event goes away with its last handle, and a new process starts unstopped
   [src: `StopBridge::open` creates the event non-signaled]. See §8.
-- Stops and resumes are not in the audit log yet, only the calls they
-  refuse (`AuditLog::event` exists and is tested, but nothing calls it).
 
 ## 2. Repository map
 
@@ -94,12 +95,13 @@ crates/diving-core/        OS-neutral; #![forbid(unsafe_code)]; no OS calls
                            JSON schema, read_only/destructive/open_world) and argument parsing
   src/policy.rs            profiles, deny/read-only/allow lists, risk rules, rate limits;
                            Grants ("allow for this session", per connection)
-  src/safety.rs            SafetyState (stop, resume, listener), users_press and NotTheUser
+  src/safety.rs            SafetyState (stop, resume, listener, observer), users_press and NotTheUser
                            (whether a dialog press was the user's), INPUT_TAG,
                            EscapeDetector, KeyWatch (Esc Esc and hotkey), Held
   src/config.rs            Config::load, DEFAULT_CONFIG_TOML (commented template),
                            Paths (config_dir, data_dir, logs_dir(); DIVING_HOME override)
-  src/audit.rs             AuditLog::open, new_session_id, prune; JSONL records
+  src/audit.rs             AuditLog::open, new_session_id, prune; JSONL records;
+                           stop_recorder (each stop and resume, on its own thread)
   src/platform.rs          the Platform trait (the OS boundary), ConfirmRequest,
                            ConfirmAnswer, Confirmed (answer + ignored presses), Activity
   src/fake.rs              FakePlatform and FakeDesktop::demo() for tests and --fake

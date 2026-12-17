@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Usage notes for agents (MCP server instructions, agent-loop system prompt).
@@ -157,7 +158,10 @@ pub(crate) struct Resolved {
 pub struct Engine {
     platform: Arc<dyn Platform>,
     safety: Arc<SafetyState>,
-    audit: AuditLog,
+    audit: Arc<AuditLog>,
+    /// Writes each stop and resume in the audit log
+    /// ([`audit::stop_recorder`]); joined when the engine is dropped.
+    stop_writer: Option<JoinHandle<()>>,
     state: Mutex<State>,
     /// Kept apart from `state` so that ending a connection never waits for
     /// a running call.
@@ -251,6 +255,16 @@ fn stopped_error(safety: &SafetyState) -> ToolError {
     }
 }
 
+impl Drop for Engine {
+    /// Write the last stops and resumes before the log closes.
+    fn drop(&mut self) {
+        if let Some(writer) = self.stop_writer.take() {
+            self.safety.set_observer(None);
+            let _ = writer.join();
+        }
+    }
+}
+
 impl Engine {
     pub fn new(
         platform: Arc<dyn Platform>,
@@ -259,10 +273,16 @@ impl Engine {
         audit: AuditLog,
     ) -> Engine {
         let own = platform.own_pid();
+        let audit = Arc::new(audit);
+        let stop_writer = audit::stop_recorder(audit.clone()).map(|r| {
+            safety.set_observer(Some(r.observer));
+            r.writer
+        });
         Engine {
             platform,
             safety,
             audit,
+            stop_writer,
             state: Mutex::new(State {
                 policy: Policy::new(config, own),
                 elements: RefTable::new('e', 20_000),
