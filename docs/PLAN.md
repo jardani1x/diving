@@ -74,7 +74,7 @@ events, failing safe when hooks die), not as verified code.
 | Perception | UI Automation tree first (CacheRequest, one cross-process batch), screenshots (GDI) with optional set-of-marks labels, Windows.Media.Ocr fallback | Accessibility gives exact, DPI-independent targets that work in the background; vision covers apps without accessibility |
 | Action | UIA patterns (Invoke, Toggle, Value, SelectionItem, ExpandCollapse, ...) first; SendInput (tagged) fallback | Patterns do not move the user's pointer; real input covers everything else |
 | Process model | One process per connected agent (`diving mcp`), lazily activated: no hooks, tray icon or overlay until the first tool call; cross-process stop event and actor lease | No resident daemon or IPC to fail; idle MCP servers cost nothing; one agent acts at a time |
-| UI | Native Win32: tray icon, capture-excluded "agent is active" pill with Stop, click-through target highlight, TaskDialog confirmations | No web runtime; overlay never appears in the agent's screenshots |
+| UI | Native Win32: tray icon, capture-excluded "agent is active" pill with Stop, click-through target highlight, Diving's own confirmation window | No web runtime; overlay never appears in the agent's screenshots |
 | Config | TOML at `%APPDATA%\Diving\config.toml`, commented defaults written on first run | Human-editable, diffable |
 | Logs | JSONL audit per session at `%LOCALAPPDATA%\Diving\logs`, optional screenshots, HTML report | Replayable record of what every agent did |
 | Packaging | Per-user MSI (WiX, built on the Windows CI runner) and portable ZIP | No admin rights needed; enterprise-friendly silent install |
@@ -101,7 +101,7 @@ events, failing safe when hooks die), not as verified code.
  |   UIA thread (MTA, cache requests, element store)   capture (GDI BitBlt / PrintWindow)        |
  |   input (SendInput, tagged, paced Unicode)          windows, processes, monitors, DPI         |
  |   hook thread (LL keyboard/mouse: Esc Esc, takeover) hotkey, stop event, actor lease          |
- |   UI thread (tray, pill, highlight, TaskDialog)     OCR (WinRT), clipboard, launch            |
+ |   UI thread (tray, pill, highlight, questions)      OCR (WinRT), clipboard, launch            |
  +-----------------------------------------------------------------------------------------------+
 ```
 
@@ -152,7 +152,11 @@ and a recovery step.
   Diving's own windows (in every Diving process: by program name and by
   the `Diving.` window-class prefix), and a dialog button only counts when
   the click or key press was physical (not injected by any program).
-  Default answer is deny; unanswered dialogs time out as deny.
+  Default answer is deny; unanswered dialogs time out as deny. The dialog
+  is Diving's own window with its own message loop, not a TaskDialog: the
+  loop sees where each press comes from (the input queue or a program's
+  posted message, hardware or injected, sent by another thread) and drops
+  every press that is not the user's before a button sees it.
 - Emergency stop: Esc pressed twice (by the user or any program other than
   Diving; stopping is always safe), a configurable hotkey (default
   Ctrl+Alt+End), the tray menu, or the Stop button on the pill. A
@@ -229,7 +233,7 @@ on it.
   logged; ending an HTTP session cancels its calls at once instead of
   after rmcp's 5 s drain; stray stdout prints fail clippy; agent names
   cannot fake lines or reorder text.*
-- [ ] **Phase 4: Safety UI.** Tray, pill, highlight, TaskDialog confirmations
+- [ ] **Phase 4: Safety UI.** Tray, pill, highlight, confirmations
   with the physical-input check. Exit: CI test that an injected click cannot
   answer a confirmation; manual checklist in `docs/TESTING.md`.
 - [ ] **Phase 5: agent loop, CLI, setup.** `diving run` with OpenAI-compatible
