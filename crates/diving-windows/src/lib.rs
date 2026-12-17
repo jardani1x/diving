@@ -9,6 +9,7 @@
 
 pub mod cmdline;
 pub mod coords;
+pub mod overlay;
 
 #[cfg(windows)]
 mod acl;
@@ -42,6 +43,8 @@ mod shared;
 mod stop;
 #[cfg(windows)]
 mod toplevel;
+#[cfg(windows)]
+pub mod ui;
 #[cfg(windows)]
 mod uia;
 #[cfg(windows)]

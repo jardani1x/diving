@@ -170,23 +170,7 @@ impl Caller {
     /// direction-changing characters are replaced (they could fake lines or
     /// reorder text where the name is shown), and it is cut to 60 characters.
     pub fn new(name: &str, connection: u64) -> Caller {
-        let cleaned: String = name
-            .chars()
-            .map(|c| {
-                if c.is_control() || is_bidi_control(c) {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let name: String = cleaned
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(60)
-            .collect();
+        let name: String = crate::text::one_line(name).chars().take(60).collect();
         Caller {
             name: if name.is_empty() {
                 "agent".into()
@@ -196,10 +180,6 @@ impl Caller {
             connection,
         }
     }
-}
-
-fn is_bidi_control(c: char) -> bool {
-    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 pub(crate) fn app_facts(w: &WindowInfo) -> AppFacts {

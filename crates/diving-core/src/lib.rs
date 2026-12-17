@@ -19,6 +19,7 @@ pub mod platform;
 pub mod policy;
 pub mod refs;
 pub mod safety;
+pub mod text;
 pub mod tools;
 pub mod tree;
 

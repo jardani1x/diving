@@ -959,3 +959,330 @@ fn ocr_reads_the_status_line() {
         out.text
     );
 }
+
+// ------------------------------------------------------------- safety UI
+
+/// The engine's settings with the pill and the outline turned on.
+fn overlay_config() -> Config {
+    let mut c = config();
+    c.ui.show_overlay = true;
+    c.ui.highlight_ms = 200;
+    c
+}
+
+fn acting(target: Option<Rect>) -> diving_core::platform::Activity {
+    diving_core::platform::Activity::Acting {
+        client: "Agent A\u{202e}".into(),
+        action: "click button \"Submit\"\r\nin diving-fixture.exe".into(),
+        target,
+    }
+}
+
+/// This process's USER and GDI objects (windows, menus, fonts, brushes…).
+fn gui_objects() -> (u32, u32) {
+    use windows::Win32::System::Threading::{
+        GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+    };
+    // SAFETY: counts for this process; no pointers.
+    unsafe {
+        (
+            GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS),
+            GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+        )
+    }
+}
+
+/// This process's visible windows of a class, from the platform's list.
+fn own_windows(p: &WindowsPlatform, class: &str) -> Vec<diving_core::platform::WindowInfo> {
+    p.windows()
+        .expect("windows")
+        .into_iter()
+        .filter(|w| w.class_name == class && w.pid == std::process::id())
+        .collect()
+}
+
+/// A child control, as the user sees it.
+struct Control {
+    text: String,
+    rect: Rect,
+    enabled: bool,
+}
+
+/// The first child of `parent` with window class `class`.
+fn child(parent: i64, class: &str) -> Control {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowRect, GetWindowTextW};
+    use windows::core::PCWSTR;
+    let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
+    // SAFETY: plain queries on a window of this process, with valid buffers.
+    unsafe {
+        let h = FindWindowExW(
+            Some(HWND(parent as isize as *mut core::ffi::c_void)),
+            None,
+            PCWSTR(class.as_ptr()),
+            PCWSTR::null(),
+        )
+        .expect("the child control");
+        let mut buf = [0u16; 512];
+        let n = GetWindowTextW(h, &mut buf).max(0) as usize;
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).expect("its rectangle");
+        Control {
+            text: String::from_utf16_lossy(&buf[..n]),
+            rect: Rect::from_ltrb(r.left, r.top, r.right, r.bottom),
+            enabled: IsWindowEnabled(h).as_bool(),
+        }
+    }
+}
+
+/// Move to `p` and click there with SendInput, as any other program would
+/// (untagged: not Diving's own input).
+fn click_untagged(p: Point) {
+    use diving_windows::coords::normalize;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    // SAFETY: plain metric reads.
+    let (x0, y0, w, h) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    let mk = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: normalize(p.x, x0, w),
+                dy: normalize(p.y, y0, h),
+                mouseData: 0,
+                dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [
+        mk(MOUSEEVENTF_MOVE),
+        mk(MOUSEEVENTF_LEFTDOWN),
+        mk(MOUSEEVENTF_LEFTUP),
+    ];
+    // SAFETY: fully initialised mouse INPUT records.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "SendInput");
+}
+
+/// 4.3: the UI thread starts and stops again and again without leaving
+/// threads, windows, fonts or brushes behind.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_ui_thread_starts_and_stops_without_leaks() {
+    use diving_windows::ui::{Settings, Ui};
+    let safety = Arc::new(SafetyState::new());
+    let settings = Settings {
+        pill: true,
+        outline: true,
+    };
+    let cycle = |n: usize| {
+        let ui = Ui::start(safety.clone(), settings).expect("start the UI thread");
+        ui.show(&acting(Some(Rect::new(200 + n as i32, 300, 80, 30))));
+        assert!(ui.pill().is_some(), "the pill shows");
+        ui.show(&diving_core::platform::Activity::Idle);
+        assert!(ui.close(), "the UI thread ended in time");
+    };
+    cycle(0); // one-time costs: window classes, the font cache
+    let before = gui_objects();
+    for n in 1..=20 {
+        cycle(n);
+    }
+    let after = gui_objects();
+    println!("USER and GDI objects: before {before:?}, after 20 cycles {after:?}");
+    assert!(
+        after.0 <= before.0 + 2,
+        "USER objects leak: {before:?} -> {after:?}"
+    );
+    assert!(
+        after.1 <= before.1 + 2,
+        "GDI objects leak: {before:?} -> {after:?}"
+    );
+}
+
+/// How many pixels of two same-sized BGRA captures differ.
+fn differing(a: &[u8], b: &[u8]) -> usize {
+    if a.len() != b.len() {
+        return usize::MAX;
+    }
+    a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count()
+}
+
+/// 4.5: the pill names the agent on one line, is a popup left out of
+/// captures, and screenshots show what is behind it.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_pill_names_the_agent_and_stays_out_of_screenshots() {
+    use diving_core::platform::Activity;
+    use diving_windows::ui::PILL_CLASS;
+    let safety = Arc::new(SafetyState::new());
+    let p = WindowsPlatform::new(safety, &overlay_config()).expect("the Windows platform");
+    let action = acting(Some(Rect::new(200, 500, 80, 30)));
+    let hides = || {
+        p.show_activity(&Activity::Idle);
+        wait_for(Duration::from_secs(5), || p.pill().is_none().then_some(())).is_some()
+    };
+    // Where the pill goes, and what is there without it.
+    p.show_activity(&action);
+    let at = p.pill().expect("the pill shows");
+    assert!(hides(), "the pill hides after the agent is idle");
+    assert!(
+        own_windows(&p, PILL_CLASS).is_empty(),
+        "hidden, so not listed"
+    );
+    let before = p.capture(at).expect("capture before").bgra;
+
+    p.show_activity(&action);
+    assert_eq!(p.pill(), Some(at), "the same action, the same place");
+    let pill = own_windows(&p, PILL_CLASS);
+    assert_eq!(pill.len(), 1, "{pill:?}");
+    let pill = &pill[0];
+    println!("pill: {pill:?}");
+    assert!(pill.popup && pill.uncaptured, "{pill:?}");
+    assert!(pill.topmost && !pill.foreground, "{pill:?}");
+    assert!(pill.rect.intersects(&at), "{at:?} vs {pill:?}");
+    assert_eq!(
+        child(pill.id, "Static").text,
+        "Agent A: click button \"Submit\" in diving-fixture.exe"
+    );
+    let stop = child(pill.id, "Button");
+    assert!(stop.text == "Stop" && stop.enabled);
+    let shown = p.capture(at).expect("capture with the pill").bgra;
+    assert!(hides(), "the pill hides again");
+    let after = p.capture(at).expect("capture after").bgra;
+    // The background may change on its own; the pill must not be in it.
+    println!(
+        "pixels that differ: shown/before {}, shown/after {}",
+        differing(&shown, &before),
+        differing(&shown, &after)
+    );
+    assert!(
+        shown == before || shown == after,
+        "the pill appears in screen captures"
+    );
+}
+
+/// 4.5: a real click on the pill's Stop button stops every agent, and the
+/// pill says so.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_pill_stop_button_stops_agents() {
+    use diving_windows::ui::{PILL_CLASS, STOPPED_TEXT};
+    let rig = Rig::with(overlay_config());
+    rig.platform.show_activity(&acting(None));
+    let pill = own_windows(&rig.platform, PILL_CLASS);
+    let pill = pill.first().expect("the pill").id;
+    let stop = child(pill, "Button");
+    assert!(stop.enabled && !rig.safety.is_stopped());
+    click_untagged(stop.rect.center());
+    assert!(
+        rig.wait_stopped(true),
+        "the Stop button did not stop agents"
+    );
+    assert!(
+        rig.safety.stop_reason().contains("Stop button"),
+        "{}",
+        rig.safety.stop_reason()
+    );
+    let said = wait_for(Duration::from_secs(2), || {
+        let label = child(pill, "Static");
+        (label.text == STOPPED_TEXT).then_some(label)
+    });
+    assert!(said.is_some(), "{:?}", child(pill, "Static").text);
+    assert!(
+        !child(pill, "Button").enabled,
+        "Stop is spent until resumed"
+    );
+    let msg = rig.err("observe", json!({}));
+    assert!(msg.contains("stopped"), "{msg}");
+}
+
+/// 4.5: the pill never hides a target from the policy or catches an
+/// agent's click: asked what is under it, the platform moves it first.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_pill_moves_out_of_the_way_of_a_click() {
+    use diving_windows::ui::PILL_CLASS;
+    let rig = Rig::with(overlay_config());
+    rig.platform.show_activity(&acting(None));
+    let before = rig.platform.pill().expect("the pill shows");
+    let p = before.center();
+    let under = rig.platform.window_at(p).expect("window_at");
+    let after = rig.platform.pill().expect("the pill still shows");
+    println!("pill {before:?} -> {after:?}; under {p:?}: {under:?}");
+    assert!(!after.contains(p), "the pill is still at {p:?}");
+    let pill = own_windows(&rig.platform, PILL_CLASS);
+    assert_eq!(pill.len(), 1);
+    assert!(pill[0].rect.intersects(&after) && !pill[0].rect.contains(p));
+    assert_ne!(under, Some(pill[0].id), "the hit test found the pill");
+}
+
+/// 4.6: the outline surrounds its target without covering it, is left
+/// out of captures, and hit tests (so clicks) go through it.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_outline_surrounds_the_target_and_lets_clicks_through() {
+    use diving_windows::ui::OUTLINE_CLASS;
+    let rig = Rig::with(overlay_config());
+    let submit = rig.node(SUBMIT).rect;
+    let around = submit.inflate(12);
+    rig.platform.show_activity(&acting(Some(submit)));
+    let bars = own_windows(&rig.platform, OUTLINE_CLASS);
+    println!(
+        "target {submit:?}; bars {:?}",
+        bars.iter().map(|b| b.rect).collect::<Vec<_>>()
+    );
+    assert_eq!(bars.len(), 4);
+    for b in &bars {
+        assert!(b.popup && b.uncaptured, "{b:?}");
+        assert!(!b.rect.intersects(&submit), "{b:?} covers the target");
+        assert!(around.intersects(&b.rect), "{b:?} is not around the target");
+        let on_bar = b.rect.center();
+        assert_eq!(
+            rig.platform.window_at(on_bar).expect("window_at"),
+            Some(rig.window),
+            "a click at {on_bar:?} would not reach the fixture"
+        );
+    }
+    // Where the bars are, a capture shows the fixture with or without them.
+    let idle = diving_core::platform::Activity::Idle;
+    let shots = || -> Vec<Vec<u8>> {
+        bars.iter()
+            .map(|b| rig.platform.capture(b.rect).expect("capture").bgra)
+            .collect()
+    };
+    rig.platform.show_activity(&idle);
+    assert!(
+        own_windows(&rig.platform, OUTLINE_CLASS).is_empty(),
+        "the outline hides when the agent is idle"
+    );
+    let before = shots();
+    rig.platform.show_activity(&acting(Some(submit)));
+    let again = own_windows(&rig.platform, OUTLINE_CLASS);
+    assert!(
+        again.len() == 4 && again.iter().all(|a| bars.iter().any(|b| b.rect == a.rect)),
+        "the same target, the same outline: {again:?}"
+    );
+    let during = shots();
+    rig.platform.show_activity(&idle);
+    let after = shots();
+    assert!(
+        during == before || during == after,
+        "the outline appears in captures"
+    );
+}

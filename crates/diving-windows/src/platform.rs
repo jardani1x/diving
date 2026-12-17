@@ -2,13 +2,15 @@
 //!
 //! Lazily activated: creating it opens the shared stop event (so a stop
 //! pressed anywhere reaches this process) and nothing else; the first tool
-//! call installs the input hooks.
+//! call installs the input hooks, and the first action starts the UI
+//! thread (the activity pill and the target outline).
 
 use crate::hooks::{HookShared, Hooks};
 use crate::input::{self, Input};
 use crate::lease::Lease;
 use crate::process::{self, IL_HIGH};
 use crate::stop::StopBridge;
+use crate::ui::{self, Ui};
 use crate::uia::Uia;
 use crate::{capture, clipboard, desktop, display, launch, ocr, toplevel};
 use diving_core::config::Config;
@@ -17,8 +19,8 @@ use diving_core::geometry::{Display, Point, Rect};
 use diving_core::image::Image;
 use diving_core::keys::{Combo, parse_combo};
 use diving_core::platform::{
-    ConfirmAnswer, ConfirmRequest, DesktopState, ElementAction, InputEvent, LaunchRequest,
-    Launched, OcrLine, Platform, TreeRequest, WindowAction, WindowId, WindowInfo,
+    Activity, ConfirmAnswer, ConfirmRequest, DesktopState, ElementAction, InputEvent,
+    LaunchRequest, Launched, OcrLine, Platform, TreeRequest, WindowAction, WindowId, WindowInfo,
 };
 use diving_core::safety::SafetyState;
 use diving_core::tree::{ElementHandle, ElementNode};
@@ -30,6 +32,17 @@ use std::time::{Duration, Instant};
 /// seeing any of them for this long, Windows has removed the hooks.
 const LIVENESS_EVENTS: u64 = 10;
 const LIVENESS_TIME: Duration = Duration::from_secs(1);
+/// After the UI thread failed to start, actions go on without it and the
+/// next try waits this long (a try can take seconds when Windows is busy).
+const UI_RETRY: Duration = Duration::from_secs(60);
+
+/// The UI thread, once started.
+#[derive(Default)]
+struct UiSlot {
+    ui: Option<Ui>,
+    /// After a failed start: no new try before then.
+    retry_at: Option<Instant>,
+}
 
 struct Liveness {
     seen_ms: u64,
@@ -55,6 +68,9 @@ pub struct WindowsPlatform {
     stop: Arc<StopBridge>,
     watcher: Option<JoinHandle<()>>,
     lease: Lease,
+    ui_settings: ui::Settings,
+    /// Started by the first action.
+    ui: Mutex<UiSlot>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -91,6 +107,11 @@ impl WindowsPlatform {
             stop,
             watcher,
             lease: Lease::start()?,
+            ui_settings: ui::Settings {
+                pill: config.ui.show_overlay,
+                outline: config.ui.show_overlay && config.ui.highlight_ms > 0,
+            },
+            ui: Mutex::new(UiSlot::default()),
             safety,
         })
     }
@@ -102,6 +123,18 @@ impl WindowsPlatform {
     /// Whether the shared stop event is signaled (for status and tests).
     pub fn stop_signaled(&self) -> bool {
         self.stop.is_signaled()
+    }
+
+    /// Where the activity pill shows, if it does (for tests).
+    pub fn pill(&self) -> Option<Rect> {
+        lock(&self.ui).ui.as_ref().and_then(Ui::pill)
+    }
+
+    /// Before Windows is asked what is at `p`, or input goes there: move
+    /// any Diving pill (this process's or another's) out of the way, so it
+    /// neither hides the target from the policy nor catches the click.
+    fn clear_point(&self, p: Point) {
+        ui::clear_pills(p);
     }
 
     /// (Re)install the input hooks.
@@ -162,6 +195,8 @@ impl WindowsPlatform {
 
 impl Drop for WindowsPlatform {
     fn drop(&mut self) {
+        let ui = lock(&self.ui).ui.take();
+        drop(ui); // closes the pill and the outline, outside the lock
         self.safety.set_listener(None);
         self.stop.shut_down();
         *lock(&self.armed) = None;
@@ -202,6 +237,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn window_at(&self, p: Point) -> ToolResult<Option<WindowId>> {
+        self.clear_point(p);
         Ok(toplevel::at(p))
     }
 
@@ -226,6 +262,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn element_at(&self, p: Point) -> ToolResult<Option<ElementNode>> {
+        self.clear_point(p);
         self.uia.at(p)
     }
 
@@ -255,6 +292,12 @@ impl Platform for WindowsPlatform {
         if !releasing {
             self.check_hooks()?;
         }
+        match event {
+            InputEvent::MouseMove(p)
+            | InputEvent::MouseButton { at: p, .. }
+            | InputEvent::Wheel { at: p, .. } => self.clear_point(*p),
+            InputEvent::Key { .. } | InputEvent::Unicode { .. } => {}
+        }
         self.input.send(event)
     }
 
@@ -282,6 +325,33 @@ impl Platform for WindowsPlatform {
         // The confirmation dialog arrives with the safety UI; until then
         // nobody can be asked, which the engine treats as "declined".
         ConfirmAnswer::Unavailable
+    }
+
+    fn show_activity(&self, activity: &Activity) {
+        let s = self.ui_settings;
+        if !s.pill && !s.outline {
+            return;
+        }
+        let mut slot = lock(&self.ui);
+        if slot.ui.as_ref().is_none_or(|u| !u.is_running()) {
+            slot.ui = None;
+            // Nothing to hide when it cannot start: acting goes on, and the
+            // stop keys still work.
+            let may_try = slot.retry_at.is_none_or(|t| Instant::now() >= t);
+            if matches!(activity, Activity::Idle) || !may_try {
+                return;
+            }
+            match Ui::start(self.safety.clone(), s) {
+                Ok(u) => slot.ui = Some(u),
+                Err(_) => {
+                    slot.retry_at = Some(Instant::now() + UI_RETRY);
+                    return;
+                }
+            }
+        }
+        if let Some(u) = slot.ui.as_ref() {
+            u.show(activity);
+        }
     }
 
     fn acquire_actor(&self, client: &str) -> ToolResult<()> {
