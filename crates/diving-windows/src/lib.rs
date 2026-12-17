@@ -29,6 +29,8 @@ mod launch;
 #[cfg(windows)]
 mod lease;
 #[cfg(windows)]
+mod manifest;
+#[cfg(windows)]
 mod ocr;
 #[cfg(windows)]
 mod platform;
@@ -49,6 +51,8 @@ mod util;
 pub use acl::{acl_entry_count, restrict_to_current_user};
 #[cfg(windows)]
 pub use lease::{ACTOR_INFO, ACTOR_MUTEX, Lease};
+#[cfg(windows)]
+pub use manifest::embedded_manifest;
 #[cfg(windows)]
 pub use platform::WindowsPlatform;
 #[cfg(windows)]
