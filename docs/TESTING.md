@@ -1,0 +1,90 @@
+# Manual tests
+
+CI runs Diving on a real Windows desktop, but nobody sits at it: it has no
+physical mouse or keyboard, one 1024x768 screen at 100 % scaling, no touch
+or pen, and no assistive tools. Everything below needs one of those. Run
+this list before each release on a real PC with Windows 10 (version 2004 or
+later) or Windows 11, signed in as an ordinary user (not an administrator),
+and record the Windows version, the scaling and the result of each item.
+
+Each item says what to do and what must happen. "Ignored" means the
+question stays open and its status line names what it ignored.
+
+## Setup
+
+1. Build: `cargo build --release --workspace --all-targets`. You get
+   `target\release\diving.exe` and the test form
+   `target\release\diving-fixture.exe`.
+2. Start the form: `diving-fixture.exe --title "Diving Fixture"`.
+3. Connect an MCP client to `diving.exe mcp` (the default `assist`
+   profile). Any client that can call tools by hand will do; one option is
+   the MCP Inspector, `npx @modelcontextprotocol/inspector C:\path\to\diving.exe mcp`.
+4. To make Diving ask: call `find` with
+   `{"automation_id": "104", "window": "Diving Fixture"}`, then `click`
+   with the ref it returns. The button is named "Submit", a risk word, so
+   Diving asks before clicking it.
+
+## 1. Confirmation (step 4.7)
+
+| # | Do | Must happen |
+|---|---|---|
+| 1.1 | Wait a second, then click Allow with the mouse | The click goes through; the form shows a submit |
+| 1.2 | Press Tab until Allow has the focus, then Space | Allowed |
+| 1.3 | Press Enter as soon as the question shows | Denied (Deny is the default); the call ends with `declined_by_user` |
+| 1.4 | Press Esc; in another round, Alt+F4 | Denied |
+| 1.5 | Click Allow at once, within its first second | Nothing happens: Allow is grayed until the question has been in front for a second |
+| 1.6 | Drag the question by its title bar; open its menu with Alt+Space | It moves; Allow grays for a second after the move, then wakes up |
+| 1.7 | Press Esc twice quickly while the question is open | The question closes, the call is declined, agents are stopped |
+| 1.8 | Let it time out (`confirm_timeout_secs`, 60 by default) | Denied when the countdown ends |
+| 1.9 | Ask about an element with a very long name | The text wraps inside the question; nothing is cut off at its edge |
+| 1.10 | Touch screen: tap Allow. Pen: tap Allow | Allowed |
+| 1.11 | On-screen keyboard (`osk.exe`): Tab to Allow, then Space | Ignored ("a program made"): a known limit, as assistive input is a program's input |
+| 1.12 | Narrator: Tab to Allow and press Space; then try Narrator's default action (Caps Lock+Enter) | Space allows; the default action is ignored ("another program sent"): a known limit |
+| 1.13 | Click another window just as the question appears | Its taskbar button flashes; clicking it brings the question up |
+| 1.14 | Press PrtScn (or Win+Shift+S) while the question is open | The question is not in the picture (it is left out of screen captures) |
+| 1.15 | "Allow for this session", then make Diving ask again from the same agent; then from a second agent | The same agent is not asked again; the second agent is |
+
+## 2. Resume (step 4.8)
+
+| # | Do | Must happen |
+|---|---|---|
+| 2.1 | Press Esc twice; open the tray icon's menu | The icon shows the stop; "Stop all agents" is grayed, "Resume agents…" is offered |
+| 2.2 | Choose "Resume agents…", wait a second, click Resume | Agents act again; `diving status` says `Stopped: no` |
+| 2.3 | While an agent acts, click Stop on the bar at the top of the screen | The bar says agents are stopped and its button reads "Resume…" for 8 s |
+| 2.4 | Click "Resume…" on the bar, then "Stay stopped" | The bar goes; agents stay stopped |
+| 2.5 | Run `diving resume` in Windows Terminal, then in a Command Prompt | Note whether the question comes to the front or flashes in the taskbar. Click Resume: the command prints `Resumed: agents can act again.` and `echo %ERRORLEVEL%` shows 0 |
+| 2.6 | Run `diving resume --timeout 10` and do not answer | After 10 s it prints `No answer in time: agents stay stopped.`; `%ERRORLEVEL%` is 1 |
+| 2.7 | Choose "Resume agents…" twice, or run `diving resume` while the question is open | Still one question, brought to the front |
+| 2.8 | With two agents connected (two `diving mcp`), stop, then resume from the tray | Both agents can act again |
+
+## 3. Stop and takeover
+
+| # | Do | Must happen |
+|---|---|---|
+| 3.1 | While an agent types a long text into Notepad, press Esc twice; in another round, Ctrl+Alt+End | Typing stops at once; no key stays held (Shift, Ctrl) |
+| 3.2 | The same, with an elevated window in front (an administrator Command Prompt) | Record whether the stop works. If not, the tray and bar Stop must still work |
+| 3.3 | While an agent types, press any key or turn the mouse wheel | The agent pauses; it acts again only after you leave the mouse and keyboard alone |
+
+## 4. Screens and scaling
+
+| # | Do | Must happen |
+|---|---|---|
+| 4.1 | Set scaling to 150 %, then 200 %; make Diving ask; let an agent act | The question, the bar, the outline and the tray icon are sharp and in proportion; all question text fits |
+| 4.2 | Two monitors with different scaling: ask about a target on the second one | The question appears on that monitor, beside the target, never over it |
+| 4.3 | Drag the question to the other monitor | Its text lays out again at that monitor's scaling |
+| 4.4 | Move the taskbar to the left or the top | The bar and the question stay clear of the taskbar |
+
+## 5. Tray icon
+
+| # | Do | Must happen |
+|---|---|---|
+| 5.1 | Restart Windows Explorer (Task Manager) | The icon comes back within a few seconds |
+| 5.2 | Connect two agents, then end the first agent app | One icon all along; it stays when the first app ends |
+| 5.3 | Open logs folder; Open settings; About Diving | Explorer opens the logs; the settings open in your `.toml` editor or Notepad; About says how to stop and resume |
+
+## 6. Privacy
+
+| # | Do | Must happen |
+|---|---|---|
+| 6.1 | Let an agent type into a password field (for example a Windows sign-in prompt of an app) | Diving asks first; screenshots show the field masked; the log has no typed text for it |
+| 6.2 | Take a screenshot with an agent while the bar and the outline show | Neither is in the picture |

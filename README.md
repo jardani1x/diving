@@ -33,8 +33,20 @@ in `%LOCALAPPDATA%\Diving\http-token`, readable only by your Windows account.
 
 ## Stay in control
 
-- **Stop every agent:** press Esc twice quickly, or Ctrl+Alt+End, or run
+- **Stop every agent:** press Esc twice quickly or Ctrl+Alt+End, click Stop on
+  the bar that shows at the top of the screen while an agent acts, choose "Stop
+  all agents" in the menu of Diving's notification-area icon, or run
   `diving stop`.
+- **Let them act again:** choose "Resume agents…" in that menu, click
+  "Resume…" on the bar right after stopping, or run `diving resume`. Each one
+  asks you on screen, and only your own click or key press on Resume counts,
+  so an agent cannot resume itself.
+- **Risky actions ask first:** in the default profile, `assist`, Diving asks
+  before risky actions (sending, deleting, typing into password fields,
+  reading the clipboard, starting shells). Allow, Allow for this session
+  (this agent only), or Deny; Deny is the default, and no answer within a
+  minute denies. Only your own click or key press counts: clicks and keys
+  that programs make are ignored, and the question says so.
 - **Take over at any time:** a key press, mouse click or wheel scroll of yours
   interrupts an agent's typing or clicking. Agents act again only after you
   have left the mouse and keyboard alone for a moment.
@@ -42,11 +54,17 @@ in `%LOCALAPPDATA%\Diving\http-token`, readable only by your Windows account.
   which agent is acting. Every tool call is logged as JSON lines in
   `%LOCALAPPDATA%\Diving\logs`.
 - **Settings:** `%APPDATA%\Diving\config.toml`, written with comments on first
-  start. The default profile, `assist`, asks before risky actions (sending,
-  deleting, typing into password fields, reading the clipboard, starting
-  shells).
+  start.
 
-Not finished yet: the dialogs that ask you to confirm a risky action and to
-resume after a stop arrive with the safety UI (Phase 4). Until then a risky
-action is refused instead of asked about, and after a stop the agents stay
-stopped until every Diving process has ended.
+Limits to know:
+
+- Diving governs what agents do through Diving. An agent that also has a
+  general shell runs as you and can work around it (script its own clicks,
+  reset the stop). Do not give a desktop agent an unrestricted shell if you
+  need the stop to bind.
+- Diving's questions count only real mouse, keyboard, touch and pen input.
+  The on-screen keyboard, voice control and a screen reader's default
+  action are input made by programs, so they cannot answer them: use Tab to
+  reach a button, then Space.
+- A stop lasts while any Diving process runs. When every agent app has
+  closed its Diving server, the next one starts unstopped.
