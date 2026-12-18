@@ -4,6 +4,7 @@
 // commands in `control` print to it.
 #![deny(clippy::print_stdout)]
 
+mod agent;
 mod clients;
 mod control;
 mod doctor;
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, Subcommand};
 use rmcp::ServiceExt;
 
+use crate::agent::settings::Overrides;
 use crate::clients::ClientId;
 use crate::mcp::Hub;
 use crate::setup::ServeOpts;
@@ -77,6 +79,37 @@ enum Command {
         /// Save the image the tool returns (such as a screenshot) to FILE.
         #[arg(long, value_name = "FILE")]
         image: Option<PathBuf>,
+        #[command(flatten)]
+        opts: ServeOpts,
+    },
+    /// Give the built-in agent a task: a model service (Claude by default)
+    /// decides each step, and Diving carries it out with the same settings,
+    /// questions, stop and audit log as for any agent. The answer goes to
+    /// stdout, the steps to stderr. Exits with 0 when the agent answered, 1
+    /// when the run ended without an answer (stopped, cancelled, out of
+    /// turns, declined, or the service failed), 2 when it could not start.
+    /// The [agent] settings choose the service; see `diving config edit`.
+    Run {
+        /// The task in your own words (several words need no quotes), or -
+        /// to read it from stdin.
+        #[arg(required = true, value_name = "TASK")]
+        task: Vec<String>,
+        /// The model service: anthropic (Claude) or openai (OpenAI's API, or
+        /// a model server such as Ollama). Another one than the settings
+        /// file's leaves out the file's model, base_url, api_key_env, effort
+        /// and refusal_fallback.
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
+        /// The model (default: model under [agent], or claude-opus-5-5).
+        #[arg(long)]
+        model: Option<String>,
+        /// The service's address, such as http://localhost:11434/v1 (Ollama).
+        #[arg(long, value_name = "URL")]
+        base_url: Option<String>,
+        /// Most model turns (default: max_steps under [agent], 50).
+        #[arg(long, value_name = "N",
+              value_parser = clap::value_parser!(u32).range(1..=1000))]
+        max_steps: Option<u32>,
         #[command(flatten)]
         opts: ServeOpts,
     },
@@ -144,6 +177,39 @@ enum ConfigAction {
     /// Open Diving's settings file in an editor, writing the commented
     /// defaults first if it does not exist yet.
     Edit,
+    /// Save the API key `diving run` uses, in Windows Credential Manager
+    /// (for this Windows user on this computer), or remove it with --remove.
+    /// The key is read without being shown, or from stdin when piped. It is
+    /// sent only to the service it is saved for.
+    SetKey {
+        /// The service the key is for (default: provider under [agent]).
+        #[arg(long, value_enum)]
+        provider: Option<ProviderArg>,
+        /// Its address (default: base_url under [agent], or the provider's).
+        #[arg(long, value_name = "URL")]
+        base_url: Option<String>,
+        /// Settings file to read instead of Diving's own.
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// Remove the saved key instead.
+        #[arg(long)]
+        remove: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ProviderArg {
+    Anthropic,
+    Openai,
+}
+
+impl ProviderArg {
+    fn provider(self) -> diving_core::config::Provider {
+        match self {
+            ProviderArg::Anthropic => diving_core::config::Provider::Anthropic,
+            ProviderArg::Openai => diving_core::config::Provider::Openai,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -161,6 +227,23 @@ fn main() -> ExitCode {
             image,
             opts,
         } => control::call(&tool, &args, image.as_deref(), &opts),
+        Command::Run {
+            task,
+            provider,
+            model,
+            base_url,
+            max_steps,
+            opts,
+        } => control::run(&agent::RunArgs {
+            task,
+            overrides: Overrides {
+                provider: provider.map(ProviderArg::provider),
+                model,
+                base_url,
+                max_steps,
+            },
+            opts,
+        }),
         Command::Tools { list } => control::tools(list),
         Command::Doctor { json, opts } => control::doctor(json, &opts),
         Command::Setup {
@@ -182,6 +265,20 @@ fn main() -> ExitCode {
             ConfigAction::Path => control::config_path(),
             ConfigAction::Check { file } => control::config_check(file.as_deref()),
             ConfigAction::Edit => control::config_edit(),
+            ConfigAction::SetKey {
+                provider,
+                base_url,
+                config,
+                remove,
+            } => control::config_set_key(
+                &Overrides {
+                    provider: provider.map(ProviderArg::provider),
+                    base_url,
+                    ..Overrides::default()
+                },
+                config.as_deref(),
+                remove,
+            ),
         },
     }
 }

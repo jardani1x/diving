@@ -21,6 +21,7 @@ tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "net", "sync", "time", "signal"] }
 rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
+reqwest.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 diving-windows.workspace = true

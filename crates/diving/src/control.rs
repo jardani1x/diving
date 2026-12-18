@@ -181,6 +181,103 @@ fn run_cancellable(engine: &Arc<Engine>, tool: &str, args: Value) -> Result<Tool
     })
 }
 
+/// `diving run`: the answer on stdout, the closing lines on stderr.
+pub fn run(args: &crate::agent::RunArgs) -> ExitCode {
+    let f = crate::agent::run(args);
+    if let Some(answer) = &f.answer {
+        println!("{answer}");
+    }
+    eprintln!("{}", f.note);
+    f.code
+}
+
+/// `diving config set-key`: 0 when the key is saved (or removed), 1 when
+/// Credential Manager failed, 2 for wrong arguments or input.
+pub fn config_set_key(
+    overrides: &crate::agent::settings::Overrides,
+    config: Option<&Path>,
+    remove: bool,
+) -> ExitCode {
+    let (service, key_env) = match crate::agent::key_service(overrides, config) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    set_key_in(&service, key_env.as_deref(), remove)
+}
+
+#[cfg(windows)]
+fn set_key_in(
+    service: &crate::agent::settings::Service,
+    key_env: Option<&str>,
+    remove: bool,
+) -> ExitCode {
+    use diving_windows::secret;
+    let (target, host) = (service.key_target(), service.host());
+    if remove {
+        return match secret::delete(&target) {
+            Ok(true) => {
+                println!("Removed the key saved for {host}.");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("No key is saved for {host}: nothing to remove.");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("diving: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
+    eprint!("API key for {host} (not shown as you type or paste it): ");
+    let line = match secret::read_hidden_line() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("diving: cannot read the key: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let key = match crate::agent::settings::check_key(&line, "the key you entered") {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(e) = secret::write(&target, "api-key", &key) {
+        eprintln!("diving: {e}");
+        return ExitCode::from(1);
+    }
+    println!(
+        "Saved the key for {host} in Windows Credential Manager, for this Windows user on this computer."
+    );
+    let usual = service.usual_variable();
+    if let Some(var) = key_env {
+        println!(
+            "Note: api_key_env under [agent] is {var}, so `diving run` reads the key from {var} instead."
+        );
+    } else if service.is_default && std::env::var(usual).is_ok_and(|v| !v.trim().is_empty()) {
+        println!("Note: {usual} is set, and `diving run` uses it instead of the saved key.");
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(not(windows))]
+fn set_key_in(
+    service: &crate::agent::settings::Service,
+    _key_env: Option<&str>,
+    _remove: bool,
+) -> ExitCode {
+    eprintln!(
+        "diving: saving a key works on Windows only: set {} (or name a variable with api_key_env under [agent])",
+        service.usual_variable()
+    );
+    ExitCode::from(2)
+}
+
 /// `diving tools`: the tools agents get, as JSON in MCP's form, or one line
 /// each.
 pub fn tools(list: bool) -> ExitCode {

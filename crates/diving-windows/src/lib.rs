@@ -46,6 +46,8 @@ mod process;
 #[cfg(windows)]
 pub mod resume;
 #[cfg(windows)]
+pub mod secret;
+#[cfg(windows)]
 mod shared;
 #[cfg(windows)]
 mod stop;

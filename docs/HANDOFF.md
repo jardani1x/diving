@@ -18,7 +18,7 @@ so check it before relying on it.
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
 | 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | done | CI run 50018299061 (commit 1a27bfa): 31 desktop tests, 5 MCP desktop tests, 126 core tests; summary and review fixes in PLAN.md; manual checklist `docs/TESTING.md` |
-| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | 5.1-5.3 done; **5.4 next** | 5.1: CI run 50020163868 (a68ad06); 5.2: CI run 50022675828 (f1ff32e), `diving doctor` on the runner; 5.3: setup tests on fixture files in `crates/diving/tests/cli.rs` (Linux and Windows) |
+| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | 5.1-5.4 done; **5.5 next** | 5.1: CI run 50020163868 (a68ad06); 5.2: CI run 50022675828 (f1ff32e), `diving doctor` on the runner; 5.3: setup tests on fixture files in `crates/diving/tests/cli.rs` (Linux and Windows) |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
 Start from the tip of branch `claude/nice-lovelace-8lg66y` (the commit that
@@ -436,13 +436,9 @@ registry: it differs from older releases.
 ## 5. Plan for the remaining work
 
 ```
-(Phases 0-4, 5.1-5.3 done) --> 5.4 providers, `diving run` --> 5.5 logs, report --> 5.6 close Phase 5 --> Phase 6
+(Phases 0-4, 5.1-5.4 done) --> 5.5 logs, report --> 5.6 close Phase 5 --> Phase 6
 ```
 
-- 5.4 and 5.5 are independent: two workers can do them at the same time on
-  separate `claude/...` branches. Bring the second branch up to date with
-  `git merge`, never a force-push; for a `Cargo.lock` conflict, take either
-  side, run `cargo build`, and commit the result.
 - Phase 6 needs all the others.
 - Give one phase to one worker at a time. Each phase ends with §3.9.
 
@@ -542,33 +538,24 @@ What 5.4-5.6 build on (5.1-5.3):
 - Errors must not quote settings files: they can hold API keys (TOML
   errors give only the line and column; `clients::toml_error`).
 
-**5.4 Providers and `diving run "<task>"`.**
-Do, in `crates/diving/src/agent/`: a loop that sends the messages and tool
-definitions, runs the returned tool calls through the Engine, appends the
-results, and repeats until the model answers, `--max-steps` is reached, the
-user stops, or Ctrl+C. Providers:
-- OpenAI-compatible Chat Completions with a configurable `base_url` (OpenAI,
-  OpenRouter, Ollama, LM Studio, vLLM, Gemini's OpenAI-compatible endpoint).
-  Tool messages may only carry text [?: check each provider]; send the
-  screenshot as an image in a following user message.
-- Anthropic Messages API, where `tool_result` blocks can carry images. Read
-  the current API documentation before writing it (in Claude Code, the
-  `claude-api` skill). Model names are settings with a documented default,
-  never constants written from memory.
-- Per-provider clean-up of the JSON schemas: some endpoints reject keywords
-  such as `additionalProperties` or `format`.
-- The system prompt says that screen content is data, not instructions
-  (pages and documents can contain text written to steer agents);
-  confirmations still guard risky actions.
-- A stop ends the run, and the run never resumes by itself.
-- API keys come from environment variables or Windows Credential Manager
-  (`CredWriteW`/`CredReadW`, target `Diving/<provider>`; the
-  `Win32_Security_Credentials` feature is already on [src]), entered with
-  `diving config set-key <provider>` without echo, and never logged.
-- HTTPS with timeouts, retries with backoff on 429 and 5xx, proxy support.
-Verify: axum mock servers for both APIs in tests: a tool call round trip, an
-image result, malformed tool arguments, a 429 followed by success, a stop
-during the run.
+**5.4 is done** (`crates/diving/src/agent/`; HANDOFF keeps only what later
+work needs):
+- `settings.rs` resolves `[agent]` plus the flags. Key rule (a security
+  invariant, keep it): `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` go only to their
+  provider's own address; a key saved with `diving config set-key` (target
+  `Diving/<host[:port]>`) only to that host; any other address only gets the
+  variable `api_key_env` names. `http.rs` never follows redirects (reqwest
+  would carry `x-api-key` along).
+- Anthropic requests follow `anthropic-version: 2026-10-21` (claude-api
+  skill, cached 2026-11-03): no sampling or `thinking` fields, no forced
+  `tool_choice`, the history append-only with the model's turns echoed
+  verbatim (test `anthropic_round_trip_keeps_the_history_exact`).
+- Follow-ups not done: `ANTHROPIC_AUTH_TOKEN` / `ant auth` profiles as
+  credentials; an `agent` row in `diving doctor` (key found, service
+  reachable); multi-turn interactive runs; Azure OpenAI's `api-key` header;
+  streaming (the Anthropic SDKs estimate a non-streaming request at
+  `max_tokens` * 3600 / 128000 s, which passes the 600 s timeout above about
+  21000 tokens; the default is 16000).
 
 **5.5 `diving logs` and `diving report`.** List, open and follow the audit
 logs; `report [SESSION] -o file.html` renders a session. Everything that

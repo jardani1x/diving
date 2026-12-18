@@ -75,6 +75,55 @@ Settings: `diving config path` prints where the settings file is, `diving
 config check` checks it, and `diving config edit` opens it (Diving reads it
 when it starts).
 
+### Built-in agent
+
+`diving run "task"` gives a task to Diving's own agent: a model service
+decides each step and Diving carries it out, under the same settings,
+questions, stop and audit log as any agent. The steps go to stderr; the
+answer goes to stdout. Exit code 0 means the agent answered, 1 means the run
+ended without an answer (stopped, Ctrl+C, out of turns, declined, or the
+service failed), and 2 means it could not start.
+
+```
+set ANTHROPIC_API_KEY=sk-ant-...
+diving run "Open Notepad and type a shopping list: milk, eggs, bread"
+```
+
+By default it uses Claude (`claude-opus-5-5`) through Anthropic's API. The
+`[agent]` section of the settings file (`diving config edit`) chooses another
+model or service. `provider = "openai"` speaks OpenAI's Chat Completions API,
+for OpenAI itself or for a model server on your computer such as Ollama:
+
+```
+diving run --provider openai --base-url http://localhost:11434/v1 --model <a vision model you pulled> "What is on the screen?"
+```
+
+**API keys.** For Anthropic's and OpenAI's own addresses, the key comes from
+`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Otherwise it comes from the key
+saved with `diving config set-key`, which reads it without showing it and
+keeps it in Windows Credential Manager for your Windows account on this
+computer. A key is sent only where it belongs: the usual variables only to
+their provider's own address, and a saved key only to the host it was saved
+for. Any other address gets a key only from the variable that
+`api_key_env = "..."` names, and gets none otherwise. A local server such as
+Ollama needs no key. Diving never follows redirects, so a key cannot be
+forwarded elsewhere.
+
+**Good to know.**
+- Screen text is data, not instructions: the agent is told not to follow
+  instructions it reads on the screen, and the questions still guard risky
+  actions.
+- A run ends at once when you stop agents (Esc twice, `diving stop`), and it
+  never resumes by itself. Ctrl+C cancels the run after the current step.
+- The model gets at most `max_steps` turns (50; `--max-steps`), and it does
+  not get to run the calls of its last turn.
+- Screenshots fit Claude's image limits. Other services may scale them,
+  which can make clicks by position miss; clicks by element ref (`e12`) are
+  not affected.
+- Long runs with many screenshots can outgrow what a service takes (32 MB
+  per request for Anthropic). `format = "jpeg"` under `[screenshot]` makes
+  screenshots smaller.
+
 ## Stay in control
 
 - **Stop every agent:** press Esc twice quickly or Ctrl+Alt+End, click Stop on

@@ -578,3 +578,190 @@ fn setup_edits_codex_toml_and_shows_the_way_for_other_apps() {
     assert_eq!(o.status.code(), Some(2), "{}", out(&o));
     assert!(err(&o).contains("no such file"), "{}", err(&o));
 }
+
+/// Run diving with no API keys in its environment.
+fn diving_keyless(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(args)
+        .env("DIVING_HOME", home)
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .output()
+        .expect("run diving")
+}
+
+#[test]
+fn run_says_what_is_missing_before_starting() {
+    let home = Home::new("cli-run-missing");
+    let o = diving_keyless(&home.0, &["run", "--fake", "look at the screen"]);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(
+        err(&o).contains("no API key for api.anthropic.com: set ANTHROPIC_API_KEY"),
+        "{}",
+        err(&o)
+    );
+    assert!(out(&o).is_empty());
+
+    let o = diving_keyless(&home.0, &["run", "--fake", "--provider", "openai", "look"]);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(err(&o).contains("--model"), "{}", err(&o));
+
+    let o = diving_keyless(
+        &home.0,
+        &[
+            "run",
+            "--fake",
+            "--provider",
+            "openai",
+            "--model",
+            "m",
+            "--base-url",
+            "ftp://x",
+            "look",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(err(&o).contains("must start with https://"), "{}", err(&o));
+
+    let o = diving_keyless(&home.0, &["run", "--max-steps", "0", "look"]);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+}
+
+/// A model service on this computer that calls observe, then answers.
+fn scripted_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let recorded = seen.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let app = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+                let recorded = recorded.clone();
+                async move {
+                    let req: Value = serde_json::from_slice(&body).unwrap();
+                    let turn = {
+                        let mut r = recorded.lock().unwrap();
+                        r.push(req);
+                        r.len()
+                    };
+                    let message = if turn == 1 {
+                        json!({"role": "assistant", "content": "Looking.", "tool_calls": [
+                            {"id": "c1", "type": "function",
+                             "function": {"name": "observe", "arguments": "{}"}}]})
+                    } else {
+                        json!({"role": "assistant", "content": "Notepad is open."})
+                    };
+                    let reply = json!({"choices": [{"index": 0, "message": message,
+                        "finish_reason": if turn == 1 { "tool_calls" } else { "stop" }}]});
+                    ([("content-type", "application/json")], reply.to_string())
+                }
+            });
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(l.local_addr().unwrap()).unwrap();
+            axum::serve(l, app).await.unwrap();
+        });
+    });
+    let addr = rx.recv().unwrap();
+    (format!("http://{addr}/v1"), seen)
+}
+
+#[test]
+fn run_carries_out_a_task_and_logs_it() {
+    let home = Home::new("cli-run");
+    let (url, seen) = scripted_service();
+    let o = diving_keyless(
+        &home.0,
+        &[
+            "run",
+            "--fake",
+            "--provider",
+            "openai",
+            "--model",
+            "test-model",
+            "--base-url",
+            &url,
+            "What",
+            "is",
+            "open?",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(out(&o), "Notepad is open.\n");
+    let e = err(&o);
+    assert!(e.contains("test-model at 127.0.0.1"), "{e}");
+    assert!(
+        e.contains("  1  Looking.") && e.contains("  1  observe"),
+        "{e}"
+    );
+    assert!(e.contains("2 turns, 1 tool call"), "{e}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0]["messages"][1]["content"], "What is open?");
+    assert!(
+        seen[0]["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("data, not instructions")
+    );
+    // No key was sent to a server of the user's own without one.
+    let records = common::log_records(&home.0);
+    let kinds: Vec<&str> = records.iter().filter_map(|r| r["type"].as_str()).collect();
+    assert!(
+        kinds.contains(&"agent_start") && kinds.contains(&"agent_end"),
+        "{kinds:?}"
+    );
+    let end = records.iter().find(|r| r["type"] == "agent_end").unwrap();
+    assert_eq!(end["end"], "answered");
+    assert_eq!(end["calls"], 1);
+    let calls = common::call_records(&home.0);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["tool"], "observe");
+    assert_eq!(calls[0]["client"], "diving run (test-model)");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn set_key_points_to_the_variable_off_windows() {
+    let home = Home::new("cli-setkey");
+    let o = diving_keyless(&home.0, &["config", "set-key"]);
+    assert_eq!(o.status.code(), Some(2), "{o:?}");
+    assert!(err(&o).contains("set ANTHROPIC_API_KEY"), "{}", err(&o));
+}
+
+#[cfg(windows)]
+#[test]
+fn set_key_saves_and_removes_a_key() {
+    let home = Home::new("cli-setkey");
+    let url = format!("https://diving-test-{}.invalid", std::process::id());
+    let args = ["config", "set-key", "--base-url", url.as_str()];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(args)
+        .env("DIVING_HOME", &home.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"sk-test-123\n")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        out(&o).contains("Saved the key for diving-test-"),
+        "{}",
+        out(&o)
+    );
+    assert!(!out(&o).contains("sk-test-123") && !err(&o).contains("sk-test-123"));
+    let remove = [args.as_slice(), &["--remove"]].concat();
+    let o = diving(&home.0, &remove);
+    assert!(out(&o).contains("Removed the key"), "{o:?}");
+    let o = diving(&home.0, &remove);
+    assert!(out(&o).contains("No key is saved"), "{o:?}");
+}

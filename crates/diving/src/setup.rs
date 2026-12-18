@@ -35,6 +35,16 @@ pub struct Setup {
 pub fn build(opts: &ServeOpts, transport: &str) -> Result<Setup, String> {
     let paths = Paths::current();
     let config = load_config(&paths, opts.config.as_deref())?;
+    build_with(opts, transport, paths, config)
+}
+
+/// [`build`] with settings already loaded (and checked).
+pub fn build_with(
+    opts: &ServeOpts,
+    transport: &str,
+    paths: Paths,
+    config: Config,
+) -> Result<Setup, String> {
     let logs = paths.logs_dir();
     audit::prune(&logs, config.privacy.log_retention_days, SystemTime::now());
     let session = audit::new_session_id();

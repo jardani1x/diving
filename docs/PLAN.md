@@ -268,8 +268,10 @@ on it.
   by it: `diving stop` claimed a stop that ended with the command when no
   Diving process ran), 5.3 `diving setup` (Claude Desktop, Codex CLI,
   Gemini CLI by file; Claude Code by its command; LM Studio and other
-  mcp.json files by snippet or `--file`) done. Cursor, VS Code and Windsurf
-  wait for their documentation (HANDOFF §8).*
+  mcp.json files by snippet or `--file`, CI run 50025989973), 5.4 `diving
+  run` with Anthropic and OpenAI-compatible providers and `diving config
+  set-key` (tests against local mock servers) done. Cursor, VS Code and
+  Windsurf wait for their documentation (HANDOFF §8).*
 - [ ] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
   uninstall checked on the runner; README, architecture, security, tools,
   configuration, development docs. Exit: CI installs the MSI, runs

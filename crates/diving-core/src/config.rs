@@ -344,6 +344,163 @@ impl Default for HttpConfig {
     }
 }
 
+/// The model service the built-in agent (`diving run`) talks to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// Anthropic's Messages API (Claude).
+    #[default]
+    Anthropic,
+    /// A service with OpenAI's Chat Completions API: OpenAI itself, or a
+    /// model server such as Ollama.
+    Openai,
+}
+
+impl Provider {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Provider::Anthropic => "anthropic",
+            Provider::Openai => "openai",
+        }
+    }
+}
+
+/// How much an Anthropic model thinks before it answers (the API's
+/// `output_config.effort`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl Effort {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Xhigh => "xhigh",
+            Effort::Max => "max",
+        }
+    }
+}
+
+/// The built-in agent. Settings left out take the provider's defaults,
+/// which `diving run` fills in (the defaults differ by provider).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentConfig {
+    pub provider: Provider,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    /// The environment variable that holds the API key.
+    pub api_key_env: Option<String>,
+    /// Most model turns in one run.
+    pub max_steps: u32,
+    /// Longest reply per turn, in tokens (thinking included).
+    pub max_tokens: Option<u32>,
+    pub effort: Option<Effort>,
+    pub refusal_fallback: Option<bool>,
+    /// Longest wait for one answer from the service.
+    pub timeout_secs: u64,
+    /// Retries of a request that failed in a way that may pass.
+    pub max_retries: u32,
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            provider: Provider::Anthropic,
+            model: None,
+            base_url: None,
+            api_key_env: None,
+            max_steps: 50,
+            max_tokens: None,
+            effort: None,
+            refusal_fallback: None,
+            timeout_secs: 600,
+            max_retries: 2,
+        }
+    }
+}
+
+impl AgentConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=1000).contains(&self.max_steps) {
+            return Err("agent.max_steps must be between 1 and 1000".into());
+        }
+        if let Some(t) = self.max_tokens
+            && !(1..=1_000_000).contains(&t)
+        {
+            return Err("agent.max_tokens must be between 1 and 1000000".into());
+        }
+        if !(10..=3600).contains(&self.timeout_secs) {
+            return Err("agent.timeout_secs must be between 10 and 3600".into());
+        }
+        if self.max_retries > 10 {
+            return Err("agent.max_retries must be at most 10".into());
+        }
+        if let Some(m) = &self.model
+            && (m.trim().is_empty() || m.chars().count() > 200 || m.chars().any(char::is_control))
+        {
+            return Err(
+                "agent.model must be a model name (leave the line out for the default)".into(),
+            );
+        }
+        if let Some(url) = &self.base_url {
+            check_base_url(url)?;
+        }
+        if let Some(var) = &self.api_key_env
+            && (var.is_empty()
+                || var.len() > 100
+                || !var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            return Err(format!(
+                "agent.api_key_env '{var}' is not an environment variable name (letters, digits and _)"
+            ));
+        }
+        if self.provider != Provider::Anthropic {
+            if self.effort.is_some() {
+                return Err("agent.effort applies to provider = \"anthropic\" only".into());
+            }
+            if self.refusal_fallback.is_some() {
+                return Err(
+                    "agent.refusal_fallback applies to provider = \"anthropic\" only".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An http:// or https:// address with a host, and nothing that could hide
+/// where requests go (user names, passwords, fragments, white space).
+fn check_base_url(url: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("agent.base_url '{url}' {why}"));
+    let rest = if let Some(r) = url.strip_prefix("https://") {
+        r
+    } else if let Some(r) = url.strip_prefix("http://") {
+        r
+    } else {
+        return bad("must start with https:// (or http:// for a server on this computer)");
+    };
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) || url.contains('#') {
+        return bad("must not contain spaces or #");
+    }
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    if host.is_empty() {
+        return bad("has no host name");
+    }
+    if host.contains('@') {
+        return bad("must not contain a user name or password (give the key in api_key_env)");
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -356,6 +513,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub screenshot: ScreenshotConfig,
     pub http: HttpConfig,
+    pub agent: AgentConfig,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -446,7 +604,7 @@ impl Config {
                 self.http.bind
             ));
         }
-        Ok(())
+        self.agent.validate()
     }
 }
 
@@ -605,6 +763,9 @@ highlight_ms = 200
 tray_icon = true
 
 [screenshot]
+# Size of the screenshots agents get. A model service shrinks images that
+# are larger than its model takes, and the positions the model then clicks
+# no longer match the screen. These defaults fit every Claude model.
 max_edge = 1568
 max_megapixels = 1.15
 format = "png"
@@ -614,6 +775,37 @@ jpeg_quality = 80
 # Used by `diving serve` (MCP over HTTP). Loopback addresses only.
 bind = "127.0.0.1:8766"
 allowed_origins = []
+
+[agent]
+# The built-in agent: `diving run "task"`.
+# anthropic = Claude, through Anthropic's API
+# openai    = a service with OpenAI's Chat Completions API: OpenAI, or a
+#             model server such as Ollama (base_url = "http://localhost:11434/v1")
+provider = "anthropic"
+# Lines left commented out take the provider's default.
+# The model: claude-opus-5-5 for anthropic. Required for openai.
+# model = "claude-opus-5-5"
+# The service's address: https://api.anthropic.com or https://api.openai.com/v1.
+# base_url = "https://api.anthropic.com"
+# Where the API key comes from: this environment variable (ANTHROPIC_API_KEY
+# or OPENAI_API_KEY), else the key saved with `diving config set-key`.
+# api_key_env = "ANTHROPIC_API_KEY"
+# Most model turns in one run (one turn can call several tools).
+max_steps = 50
+# Longest reply per turn in tokens, thinking included: 16000 for anthropic;
+# for openai, the server's own limit (sent as max_completion_tokens).
+# max_tokens = 16000
+# anthropic only: how hard the model thinks: low, medium, high, xhigh or max.
+# Left out, the model's own default (medium for claude-opus-5-5).
+# effort = "medium"
+# anthropic only: when Claude's safeguards decline a turn, the API runs it
+# again on another Claude model. On by default with the default model and
+# address; turn it on for another model only if that model supports it.
+# refusal_fallback = true
+# Seconds to wait for one answer, and retries of a request that may pass
+# when sent again (rate limits, overloaded or unreachable service).
+timeout_secs = 600
+max_retries = 2
 "#;
 
 #[cfg(test)]
@@ -662,6 +854,34 @@ mod tests {
         }
         let five = Config::from_toml("[policy]\nconfirm_timeout_secs = 5\n", Path::new("c.toml"));
         assert!(five.is_ok());
+    }
+
+    #[test]
+    fn agent_settings_are_checked() {
+        let ok = |t: &str| Config::from_toml(t, Path::new("c.toml")).map(|c| c.agent);
+        let err = |t: &str| ok(t).unwrap_err().to_string();
+        let a = ok("[agent]\nprovider = \"openai\"\nmodel = \"qwen3-vl\"\nbase_url = \"http://localhost:11434/v1\"\n").unwrap();
+        assert_eq!(a.provider, Provider::Openai);
+        assert_eq!(a.model.as_deref(), Some("qwen3-vl"));
+        let e = ok("[agent]\neffort = \"xhigh\"\nrefusal_fallback = false\n").unwrap();
+        assert_eq!(e.effort, Some(Effort::Xhigh));
+        assert!(err("[agent]\neffort = \"extreme\"\n").contains("unknown variant"));
+        assert!(
+            err("[agent]\nprovider = \"openai\"\neffort = \"low\"\n").contains("anthropic\" only")
+        );
+        assert!(err("[agent]\nmax_steps = 0\n").contains("max_steps"));
+        assert!(err("[agent]\nmodel = \" \"\n").contains("agent.model"));
+        assert!(err("[agent]\napi_key_env = \"MY-KEY\"\n").contains("api_key_env"));
+        for (url, why) in [
+            ("ftp://example.com", "must start with"),
+            ("https://", "no host"),
+            ("https://user:pw@example.com", "user name"),
+            ("https://example.com/v1 x", "spaces"),
+        ] {
+            let e = err(&format!("[agent]\nbase_url = \"{url}\"\n"));
+            assert!(e.contains(why), "{url}: {e}");
+        }
+        assert!(ok("[agent]\nbase_url = \"https://gateway.example.com/anthropic\"\n").is_ok());
     }
 
     #[test]

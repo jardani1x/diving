@@ -98,4 +98,15 @@ question stays open and its status line names what it ignored.
 | 7.2 | Run the same command again | It says Claude Desktop already starts Diving; the settings file is unchanged |
 | 7.3 | `diving setup claude-desktop --remove`, then restart Claude Desktop | Diving's tools are gone; Claude Desktop's other servers still work |
 | 7.4 | With Codex CLI or Gemini CLI installed: `diving setup codex` (or `gemini`), then start a new session and ask for the tools | The session lists Diving's tools |
+
+## 8. Built-in agent
+
+| # | Do | Must happen |
+|---|---|---|
+| 8.1 | `diving config set-key`, paste an Anthropic key, press Enter | Nothing of the key shows while pasting; it says the key is saved for api.anthropic.com; Credential Manager (Windows Credentials) lists `Diving/api.anthropic.com` |
+| 8.2 | With no `ANTHROPIC_API_KEY` set: `diving run "Open Notepad and type hello"` | Each step shows in the terminal; Notepad opens and gets the text; the answer is printed last; exit code 0 |
+| 8.3 | Start a longer task, then press Esc twice while it runs | The run ends within a second with "agents were stopped"; nothing more happens on screen; exit code 1 |
+| 8.4 | Start a task, then press Ctrl+C | It says it is cancelling, ends after the current step, exit code 1 |
+| 8.5 | With Ollama running a vision model: `diving run --provider openai --base-url http://localhost:11434/v1 --model <model> "What windows are open?"` | It answers without any key |
+| 8.6 | `diving config set-key --remove` | It says the key was removed; Credential Manager no longer lists it |
 | 7.5 | Run the command that `diving setup claude-code` prints | `claude mcp list` shows `diving`; a new Claude Code session can use its tools |
