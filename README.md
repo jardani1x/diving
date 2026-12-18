@@ -75,6 +75,24 @@ Settings: `diving config path` prints where the settings file is, `diving
 config check` checks it, and `diving config edit` opens it (Diving reads it
 when it starts).
 
+### Logs and reports
+
+Every Diving session writes an audit log: each tool call with its decision
+and outcome, each stop and resume, and each `diving run`.
+
+```
+diving logs                    # the sessions, newest first
+diving logs last               # one session's records (an id or part of one works too)
+diving logs --follow           # watch new records as agents act
+diving report last -o run.html # one session as a page to open or share
+diving logs --open             # the logs folder in Explorer
+```
+
+The report is a single HTML file with no scripts. Window titles and typed
+text in it are shown as plain text, so a page that put markup in its title
+cannot run anything in the report. Logs are kept for `log_retention_days`
+(14). They hold typed text unless `log_typed_text = false`.
+
 ### Built-in agent
 
 `diving run "task"` gives a task to Diving's own agent: a model service

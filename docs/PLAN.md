@@ -270,7 +270,8 @@ on it.
   Gemini CLI by file; Claude Code by its command; LM Studio and other
   mcp.json files by snippet or `--file`, CI run 50025989973), 5.4 `diving
   run` with Anthropic and OpenAI-compatible providers and `diving config
-  set-key` (tests against local mock servers) done. Cursor, VS Code and
+  set-key` (tests against local mock servers, CI run for 6e5a751 green),
+  5.5 `diving logs` and `diving report` done. Cursor, VS Code and
   Windsurf wait for their documentation (HANDOFF §8).*
 - [ ] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
   uninstall checked on the runner; README, architecture, security, tools,

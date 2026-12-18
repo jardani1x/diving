@@ -9,6 +9,7 @@ mod clients;
 mod control;
 mod doctor;
 mod http;
+mod logs;
 mod mcp;
 mod setup;
 mod textdiff;
@@ -112,6 +113,33 @@ enum Command {
         max_steps: Option<u32>,
         #[command(flatten)]
         opts: ServeOpts,
+    },
+    /// List the audit logs (one per Diving session, newest first), or show
+    /// one session's records, or follow the newest as it grows.
+    Logs {
+        /// The session to show: its id, a part of it, or `last`.
+        #[arg(value_name = "SESSION")]
+        session: Option<String>,
+        /// Keep showing new records as they are written (the given session,
+        /// or the newest); Ctrl+C ends it.
+        #[arg(long, short = 'f')]
+        follow: bool,
+        /// Open the logs folder in Explorer.
+        #[arg(long, conflicts_with_all = ["session", "follow"])]
+        open: bool,
+        /// Most sessions to list.
+        #[arg(long, value_name = "N", default_value_t = 20)]
+        limit: usize,
+    },
+    /// Write one session's audit log as an HTML page you can open in a
+    /// browser or share: every call, decision, stop and run, in order.
+    Report {
+        /// The session: its id, a part of it, or `last` (the default).
+        #[arg(value_name = "SESSION")]
+        session: Option<String>,
+        /// The file to write (default: diving-report-SESSION.html here).
+        #[arg(long, short = 'o', value_name = "FILE")]
+        output: Option<PathBuf>,
     },
     /// Print the tools agents get, as JSON in MCP's form: for agent apps
     /// that run `diving call` instead of connecting over MCP.
@@ -245,6 +273,15 @@ fn main() -> ExitCode {
             opts,
         }),
         Command::Tools { list } => control::tools(list),
+        Command::Logs {
+            session,
+            follow,
+            open,
+            limit,
+        } => control::logs(session.as_deref(), follow, open, limit),
+        Command::Report { session, output } => {
+            control::report(session.as_deref(), output.as_deref())
+        }
         Command::Doctor { json, opts } => control::doctor(json, &opts),
         Command::Setup {
             app,

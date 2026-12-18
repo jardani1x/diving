@@ -531,6 +531,13 @@ fn open(owner: Option<HWND>, path: &Path, with: Option<&str>) -> bool {
     r.0 as usize > 32
 }
 
+/// Open a folder in Explorer; false if `dir` is not a folder or did not
+/// open (`diving logs --open`). Only folders: opening a file "with its
+/// program" could run it.
+pub fn open_folder(dir: &Path) -> bool {
+    dir.is_dir() && open(None, dir, None)
+}
+
 /// Open a settings file for editing: in the program the user chose for
 /// .toml files, or else Notepad. Any other file name opens in Notepad:
 /// opening a file "with its program" could run it. False if nothing

@@ -765,3 +765,132 @@ fn set_key_saves_and_removes_a_key() {
     let o = diving(&home.0, &remove);
     assert!(out(&o).contains("No key is saved"), "{o:?}");
 }
+
+#[test]
+fn logs_list_show_and_report_a_session_escaped() {
+    let home = Home::new("cli-logs");
+    let o = diving(&home.0, &["logs"]);
+    assert!(
+        o.status.success() && out(&o).contains("No session logs"),
+        "{o:?}"
+    );
+    let o = diving(&home.0, &["report"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+
+    // A real session, then one whose window title came from a hostile page.
+    let o = diving(&home.0, &["call", "--fake", "observe"]);
+    assert!(o.status.success(), "{o:?}");
+    let hostile = r#"{"ts":"2030-01-01T00:00:00.000Z","type":"session","session":"20300101-000000-evil00","version":"0.1.0","transport":"cli","platform":"fake","profile":"standard","dry_run":false}
+{"ts":"2030-01-01T00:00:01.000Z","seq":1,"session":"20300101-000000-evil00","client":"diving call","connection":0,"tool":"window","args":{"window":"<img src=x onerror=alert(1)>"},"decision":"allow","outcome":"ok","summary":"Focused \"<script>alert(1)</script>\"","duration_ms":3}
+"#;
+    fs::write(
+        home.0
+            .join("logs")
+            .join("session-20300101-000000-evil00.jsonl"),
+        hostile,
+    )
+    .unwrap();
+
+    let o = diving(&home.0, &["logs"]);
+    let text = out(&o);
+    assert!(text.starts_with("SESSION"), "{text}");
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with("20")).count(),
+        2,
+        "{text}"
+    );
+    // Newest first.
+    assert!(
+        text.lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("20300101-000000-evil00"),
+        "{text}"
+    );
+
+    let o = diving(&home.0, &["logs", "evil"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(out(&o).contains("window {\"window\":\"<img"), "{}", out(&o));
+
+    let page = home.0.join("r.html");
+    let o = diving(&home.0, &["report", "evil", "-o", page.to_str().unwrap()]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(out(&o).contains("(1 tool calls)"), "{}", out(&o));
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(
+        !html.contains("<script>") && !html.contains("<img"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+    // The real session: the newest by id is the hostile one, so name it.
+    let real = diving(&home.0, &["logs"]);
+    let id = out(&real)
+        .lines()
+        .nth(2)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let o = diving(&home.0, &["report", &id, "-o", page.to_str().unwrap()]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(fs::read_to_string(&page).unwrap().contains("observe"));
+    let o = diving(&home.0, &["logs", "nothing-like-this"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+}
+
+#[test]
+fn logs_follow_moves_on_to_a_new_session() {
+    use std::io::{BufRead, BufReader};
+    let home = Home::new("cli-follow");
+    let logs = home.0.join("logs");
+    fs::create_dir_all(&logs).unwrap();
+    let rec = |id: &str, kind: &str| {
+        format!(
+            "{{\"ts\":\"2030-01-01T00:00:00.000Z\",\"type\":\"{kind}\",\"session\":\"{id}\"}}\n"
+        )
+    };
+    fs::write(
+        logs.join("session-20300101-000000-aaaaaa.jsonl"),
+        rec("a", "first_event"),
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(["logs", "--follow"])
+        .env("DIVING_HOME", &home.0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+    // If diving never prints what is expected, end it rather than hang.
+    let watchdog = child.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(20));
+        let _ = watchdog.lock().unwrap().kill();
+    });
+    let mut lines = BufReader::new(stdout).lines();
+    assert!(lines.next().unwrap().unwrap().contains("first_event"));
+    fs::write(
+        logs.join("session-20300102-000000-bbbbbb.jsonl"),
+        rec("b", "second_event"),
+    )
+    .unwrap();
+    let mut got = Vec::new();
+    for l in lines.by_ref().take(2) {
+        got.push(l.unwrap());
+    }
+    {
+        let mut c = child.lock().unwrap();
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert_eq!(
+        got.first().map(String::as_str),
+        Some("--- session 20300102-000000-bbbbbb ---"),
+        "{got:?}"
+    );
+    assert!(got[1].contains("second_event"), "{got:?}");
+}

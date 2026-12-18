@@ -18,7 +18,7 @@ so check it before relying on it.
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
 | 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | done | CI run 50018299061 (commit 1a27bfa): 31 desktop tests, 5 MCP desktop tests, 126 core tests; summary and review fixes in PLAN.md; manual checklist `docs/TESTING.md` |
-| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | 5.1-5.4 done; **5.5 next** | 5.1: CI run 50020163868 (a68ad06); 5.2: CI run 50022675828 (f1ff32e), `diving doctor` on the runner; 5.3: setup tests on fixture files in `crates/diving/tests/cli.rs` (Linux and Windows) |
+| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | 5.1-5.5 done; **5.6 next** | 5.1: CI run 50020163868 (a68ad06); 5.2: CI run 50022675828 (f1ff32e), `diving doctor` on the runner; 5.3: setup tests on fixture files in `crates/diving/tests/cli.rs` (Linux and Windows) |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
 Start from the tip of branch `claude/nice-lovelace-8lg66y` (the commit that
@@ -436,7 +436,7 @@ registry: it differs from older releases.
 ## 5. Plan for the remaining work
 
 ```
-(Phases 0-4, 5.1-5.4 done) --> 5.5 logs, report --> 5.6 close Phase 5 --> Phase 6
+(Phases 0-4, 5.1-5.5 done) --> 5.6 close Phase 5 --> Phase 6
 ```
 
 - Phase 6 needs all the others.
@@ -557,11 +557,14 @@ work needs):
   `max_tokens` * 3600 / 128000 s, which passes the 600 s timeout above about
   21000 tokens; the default is 16000).
 
-**5.5 `diving logs` and `diving report`.** List, open and follow the audit
-logs; `report [SESSION] -o file.html` renders a session. Everything that
-comes from a log is untrusted text (window titles, typed text): escape all
-of it as HTML. Verify: a test in which a window title containing `<script>`
-comes out escaped.
+**5.5 is done** (`crates/diving/src/logs.rs`): `diving logs` (list, show,
+`--follow`, which moves on to newer sessions when none is named, `--open`)
+and `diving report` (HTML escaped through `logs::escape`, CSP
+`default-src 'none'`, tested with `<script>` titles). Gap found on the way:
+`privacy.record_screenshots` is a documented setting that nothing reads
+(`Record.screenshot` is always None). Either implement it (save a PNG next
+to the log after each action, link it from the report) or take the setting
+out, in 5.6 or Phase 6.
 
 **5.6 Close the phase** (§3.9).
 

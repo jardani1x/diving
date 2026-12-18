@@ -278,6 +278,126 @@ fn set_key_in(
     ExitCode::from(2)
 }
 
+/// `diving logs`: 0, or 1 when the log cannot be read or found.
+pub fn logs(session: Option<&str>, follow: bool, open: bool, limit: usize) -> ExitCode {
+    use crate::logs;
+    let dir = Paths::current().logs_dir();
+    if open {
+        let _ = std::fs::create_dir_all(&dir);
+        if open_folder(&dir) {
+            println!("Opened {}.", dir.display());
+            return ExitCode::SUCCESS;
+        }
+        println!("{}", dir.display());
+        eprintln!("diving: cannot open the folder: open it in Explorer");
+        return ExitCode::from(1);
+    }
+    if session.is_none() && !follow {
+        let all = logs::sessions(&dir);
+        if all.is_empty() {
+            println!("No session logs in {} yet.", dir.display());
+        } else {
+            print!("{}", logs::listing(&all, limit.max(1)));
+            println!("Logs: {}", dir.display());
+        }
+        return ExitCode::SUCCESS;
+    }
+    let file = match logs::find(&dir, session) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    if follow {
+        // Without a session named, move on to each newer session as it
+        // starts: every agent app launch begins one.
+        let switch = session.is_none();
+        eprintln!("Following {} (Ctrl+C ends it).", file.path.display());
+        let mut current = file;
+        let mut start = logs::offset_of_last_lines(&current.path, 10).unwrap_or(0);
+        loop {
+            let id = current.id.clone();
+            let newer = || {
+                logs::sessions(&dir)
+                    .into_iter()
+                    .next()
+                    .filter(|s| switch && s.id > id)
+            };
+            let r = logs::follow(
+                &current.path,
+                start,
+                &mut |v| println!("{}", logs::line(v)),
+                &|| newer().is_none(),
+            );
+            if let Err(e) = r {
+                eprintln!("diving: cannot read {}: {e}", current.path.display());
+                return ExitCode::from(1);
+            }
+            match newer() {
+                Some(next) => {
+                    println!("--- session {} ---", next.id);
+                    current = next;
+                    start = 0;
+                }
+                None => return ExitCode::SUCCESS,
+            }
+        }
+    }
+    match logs::Log::read(&file.path) {
+        Ok(log) => {
+            for r in &log.records {
+                println!("{}", logs::line(r));
+            }
+            if log.bad_lines > 0 {
+                eprintln!("({} line(s) could not be read)", log.bad_lines);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("diving: cannot read {}: {e}", file.path.display());
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `diving report`: 0 when the page is written, 1 when not.
+pub fn report(session: Option<&str>, output: Option<&Path>) -> ExitCode {
+    use crate::logs;
+    let dir = Paths::current().logs_dir();
+    let written = logs::find(&dir, session).and_then(|f| {
+        let log = logs::Log::read(&f.path)
+            .map_err(|e| format!("cannot read {}: {e}", f.path.display()))?;
+        let out = output.map_or_else(
+            || PathBuf::from(format!("diving-report-{}.html", f.id)),
+            Path::to_path_buf,
+        );
+        std::fs::write(&out, logs::html(&f.id, &log))
+            .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+        Ok((out, log.overview().calls))
+    });
+    match written {
+        Ok((out, calls)) => {
+            println!("Wrote {} ({calls} tool calls).", out.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("diving: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_folder(dir: &Path) -> bool {
+    diving_windows::tray::open_folder(dir)
+}
+
+#[cfg(not(windows))]
+fn open_folder(_dir: &Path) -> bool {
+    false
+}
+
 /// `diving tools`: the tools agents get, as JSON in MCP's form, or one line
 /// each.
 pub fn tools(list: bool) -> ExitCode {

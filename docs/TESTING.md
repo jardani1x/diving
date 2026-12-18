@@ -110,3 +110,11 @@ question stays open and its status line names what it ignored.
 | 8.5 | With Ollama running a vision model: `diving run --provider openai --base-url http://localhost:11434/v1 --model <model> "What windows are open?"` | It answers without any key |
 | 8.6 | `diving config set-key --remove` | It says the key was removed; Credential Manager no longer lists it |
 | 7.5 | Run the command that `diving setup claude-code` prints | `claude mcp list` shows `diving`; a new Claude Code session can use its tools |
+
+## 9. Logs and reports
+
+| # | Do | Must happen |
+|---|---|---|
+| 9.1 | With an agent app connected, run `diving logs --follow` and let the agent act | Each call appears as it happens; after restarting the agent app, a `--- session ... ---` line appears and the new session's calls follow |
+| 9.2 | `diving report last -o r.html`, then open `r.html` in a browser | The page shows the calls in order, declined or failed ones highlighted; the browser's console shows no blocked or loaded resources |
+| 9.3 | `diving logs --open` | Explorer opens the logs folder |
