@@ -134,3 +134,12 @@ question stays open and its status line names what it ignored.
 | 10.4 | Install an older MSI over a newer one | It refuses: a newer version is installed |
 | 10.5 | Uninstall from Settings > Apps | The programs, the Start menu entry, the sign-in entry and the PATH entry are gone; your settings and logs (`%APPDATA%\Diving`, `%LOCALAPPDATA%\Diving`) stay |
 | 10.6 | Unzip the ZIP anywhere and run `diving-app.exe` and `diving.exe doctor` from there | Both work; nothing is added to PATH or to sign-in |
+
+## 11. Settings that loosen Diving
+
+| # | Do | Must happen |
+|---|---|---|
+| 11.1 | Set `profile = "autonomous"` in `config.toml`, restart the agent app, make Diving ask (Setup step 4) | Diving still asks; `diving config check` and `diving doctor` list the profile as waiting for your OK |
+| 11.2 | `diving config accept`; press Enter at once; in a second round, wait and click Accept | Enter keeps the current settings (exit code 1); Accept records them (exit code 0) |
+| 11.3 | Restart the agent app and click Submit again | No question: `autonomous` is in use |
+| 11.4 | With an agent connected, have it run `diving config accept` (or click Accept on the question) | Its click is ignored ("a program made"); the settings stay held back |

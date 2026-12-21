@@ -46,6 +46,8 @@ mod platform;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
+pub mod protect;
+#[cfg(windows)]
 pub mod resume;
 #[cfg(windows)]
 pub mod secret;

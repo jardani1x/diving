@@ -20,6 +20,20 @@ use tokio::process::{Child, Command};
 const CONFIG: &str = "[policy]\nprofile = \"autonomous\"\n\n[input]\ntype_delay_ms = 15\n\n\
                       [ui]\nshow_overlay = false\nhighlight_ms = 0\n";
 
+/// Write the settings and record them as accepted, as `diving config
+/// accept` does after the user's own press: settings that loosen Diving's
+/// safety are otherwise held back (`diving_core::guard`).
+fn settings(home: &Path, toml: &str) {
+    std::fs::write(home.join("config.toml"), toml).unwrap();
+    accept(home, toml);
+}
+
+fn accept(home: &Path, toml: &str) {
+    let config = diving_core::config::Config::from_toml(toml, Path::new("t.toml")).unwrap();
+    let sealed = diving_windows::protect::seal(&serde_json::to_vec(&config).unwrap()).unwrap();
+    std::fs::write(home.join("accepted-settings.bin"), sealed).unwrap();
+}
+
 /// `cargo build --workspace --all-targets` puts the fixture next to the
 /// test's own folder: target/<profile>/deps/<test>.exe.
 fn fixture_exe() -> PathBuf {
@@ -75,7 +89,7 @@ impl Desk {
 
     async fn open_with(name: &str, config: &str) -> Desk {
         let home = Home::new(name);
-        std::fs::write(home.0.join("config.toml"), config).unwrap();
+        settings(&home.0, config);
         let title = format!("Diving MCP Fixture {}-{name}", std::process::id());
         let state = home.0.join("fixture-state.json");
         let fixture = std::process::Command::new(fixture_exe())
@@ -279,7 +293,7 @@ struct Agent {
 impl Agent {
     async fn start(name: &str) -> Agent {
         let home = Home::new(name);
-        std::fs::write(home.0.join("config.toml"), CONFIG).unwrap();
+        settings(&home.0, CONFIG);
         let mut server = Command::new(env!("CARGO_BIN_EXE_diving"))
             .arg("mcp")
             .env("DIVING_HOME", &home.0)
@@ -869,4 +883,62 @@ fn diving_stop_says_when_there_is_nothing_to_stop() {
         "diving stop left a stop event behind"
     );
     println!("checked `diving stop` with no Diving process running");
+}
+
+/// The session header `diving call status` wrote in `home`'s newest log.
+fn session_header(home: &Path) -> Value {
+    // One log at a time: session ids from the same second do not sort.
+    let _ = std::fs::remove_dir_all(home.join("logs"));
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_diving"))
+        .args(["call", "status"])
+        .env("DIVING_HOME", home)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let logs: Vec<PathBuf> = std::fs::read_dir(home.join("logs"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let text = std::fs::read_to_string(&logs[0]).unwrap();
+    serde_json::from_str(text.lines().next().unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "runs diving on the real desktop"]
+fn loosened_settings_wait_for_the_users_ok() {
+    let home = Home::new("guard");
+    std::fs::write(home.0.join("config.toml"), CONFIG).unwrap();
+    // As if an agent had typed this into the file: held back.
+    let h = session_header(&home.0);
+    assert_eq!(h["profile"], "assist", "{h}");
+    let held = h["held_back"]
+        .as_array()
+        .expect("held_back in the header")
+        .len();
+    assert_eq!(held, 3, "{h}"); // profile, show_overlay, highlight_ms
+    // A record written by typing (not sealed) is not trusted.
+    let plain = diving_core::config::Config::from_toml(CONFIG, Path::new("t.toml")).unwrap();
+    std::fs::write(
+        home.0.join("accepted-settings.bin"),
+        serde_json::to_vec(&plain).unwrap(),
+    )
+    .unwrap();
+    let h = session_header(&home.0);
+    assert_eq!(h["profile"], "assist", "{h}");
+    // Accepted (sealed for this user): used.
+    accept(&home.0, CONFIG);
+    let h = session_header(&home.0);
+    assert_eq!(h["profile"], "autonomous", "{h}");
+    assert!(h.get("held_back").is_none(), "{h}");
+    // Tightening needs no OK, and loosening again waits.
+    std::fs::write(
+        home.0.join("config.toml"),
+        "[policy]\nprofile = \"observe\"\n",
+    )
+    .unwrap();
+    assert_eq!(session_header(&home.0)["profile"], "observe");
+    std::fs::write(home.0.join("config.toml"), CONFIG).unwrap();
+    assert_eq!(session_header(&home.0)["profile"], "observe");
 }

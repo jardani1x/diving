@@ -102,6 +102,17 @@ pub fn run(opts: &ServeOpts) -> Vec<Check> {
     let dpi = diving_windows::doctor::dpi_awareness();
     let paths = Paths::current();
     let config = settings(&paths, opts.config.as_deref(), &mut out);
+    // What a Diving on this desktop would use (a simulated one is not
+    // guarded).
+    let config = if opts.fake {
+        config
+    } else {
+        let g = crate::accepted::view(&paths, &config);
+        if let Some(c) = held_back(&g.held) {
+            out.push(c);
+        }
+        g.config
+    };
     audit_log(&paths.logs_dir(), &mut out);
     stop_keys(&config, &mut out);
     agent_apps(&clients::Env::current(), &mut out);
@@ -176,6 +187,23 @@ fn settings(paths: &Paths, explicit: Option<&Path>, out: &mut Vec<Check>) -> Con
             Config::default()
         }
     }
+}
+
+/// Settings in the file that Diving does not use yet, because they let
+/// agents do more than the settings the user last accepted.
+fn held_back(held: &[String]) -> Option<Check> {
+    if held.is_empty() {
+        return None;
+    }
+    Some(Check::warn(
+        "accepted",
+        format!(
+            "{} change(s) in the settings let agents do more and wait for your OK, so Diving keeps its current values: {}",
+            held.len(),
+            held.join("; ")
+        ),
+        "If you made them yourself, run `diving config accept` and answer its question; otherwise undo them in the settings file.",
+    ))
 }
 
 /// Diving refuses to start without its audit log, so the folder must be
@@ -660,5 +688,14 @@ mod tests {
         let c = check(remote, &[], None);
         assert_eq!(c.status, Status::Warn, "{}", c.found);
         assert!(c.found.contains("not encrypted"), "{}", c.found);
+    }
+
+    #[test]
+    fn held_back_settings_are_a_warning_with_the_way_to_accept() {
+        assert!(held_back(&[]).is_none());
+        let c = held_back(&["policy.profile = \"autonomous\" (was \"assist\")".into()]).unwrap();
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.found.contains("autonomous"), "{}", c.found);
+        assert!(c.fix.as_deref().unwrap().contains("diving config accept"));
     }
 }

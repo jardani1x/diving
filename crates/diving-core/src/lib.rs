@@ -13,6 +13,7 @@ pub mod error;
 pub mod fake;
 pub mod framework;
 pub mod geometry;
+pub mod guard;
 pub mod image;
 pub mod keys;
 pub mod platform;

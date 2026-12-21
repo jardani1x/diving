@@ -519,15 +519,17 @@ pub fn config_check(file: Option<&Path>) -> ExitCode {
     match Config::load(&file) {
         Ok(c) => {
             println!("The settings in {} are valid.", file.display());
+            let g = crate::accepted::view(&Paths::current(), &c);
             println!(
                 "Profile: {}{}",
-                c.policy.profile.as_str(),
-                if c.policy.dry_run {
+                g.config.policy.profile.as_str(),
+                if g.config.policy.dry_run {
                     " (dry run: agents' actions are not carried out)"
                 } else {
                     ""
                 }
             );
+            print_held(&g.held);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -535,6 +537,89 @@ pub fn config_check(file: Option<&Path>) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn print_held(held: &[String]) {
+    if held.is_empty() {
+        return;
+    }
+    println!();
+    println!(
+        "These changes let agents do more, so Diving keeps its current values for them until you accept them:"
+    );
+    for h in held {
+        println!("  - {h}");
+    }
+    println!(
+        "If you made them yourself, run `diving config accept`. Otherwise undo them in the file."
+    );
+}
+
+/// `diving config accept`: ask the user, with Diving's own question, before
+/// settings that loosen Diving's safety are used. Exit codes: 0 if nothing
+/// is held back when it ends, 1 if the changes stay held back, 2 if Diving
+/// could not ask.
+#[cfg(windows)]
+pub fn config_accept(file: Option<&Path>, timeout: Duration) -> ExitCode {
+    use diving_windows::confirm::{self, Outcome};
+    use diving_windows::confirm_model::{ID_ACCEPT, accept_question};
+    let paths = Paths::current();
+    let config = match setup::load_config(&paths, file) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("diving: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let g = crate::accepted::view(&paths, &config);
+    if g.held.is_empty() {
+        println!("Nothing to accept: Diving already uses these settings.");
+        return ExitCode::SUCCESS;
+    }
+    println!("These changes let agents do more than the settings Diving uses now:");
+    for h in &g.held {
+        println!("  - {h}");
+    }
+    println!("Answer Diving's question on the screen.");
+    let asked = confirm::ask(&accept_question(&g.held, timeout), &|| false);
+    for why in &asked.ignored {
+        println!("{}", why.explain());
+    }
+    match asked.outcome {
+        // Granting: `confirm` returns it only for the user's own press.
+        Outcome::Chosen(ID_ACCEPT) => {
+            match crate::accepted::save(&paths.accepted_file(), &config) {
+                Ok(()) => {
+                    println!(
+                        "Accepted. Diving uses these settings from its next start: restart your agent apps to apply them."
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("diving: cannot record the accepted settings: {e}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Outcome::Chosen(_) | Outcome::Ended => {
+            println!("Diving keeps its current settings.");
+            ExitCode::from(1)
+        }
+        Outcome::TimedOut => {
+            println!("No answer in time: Diving keeps its current settings.");
+            ExitCode::from(1)
+        }
+        Outcome::Failed(e) => {
+            eprintln!("diving: could not ask: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn config_accept(_file: Option<&Path>, _timeout: Duration) -> ExitCode {
+    eprintln!("diving: `diving config accept` works on Windows only");
+    ExitCode::from(2)
 }
 
 /// `diving config edit`: open the settings file, writing the commented

@@ -589,15 +589,22 @@ pub(crate) fn env_var(name: &str) -> Option<String> {
 
 /// The `[agent]` settings of the settings file (Diving's own unless
 /// `config` names one), with `overrides` applied and checked.
+///
+/// Loosening changes in the file wait for the user's OK
+/// ([`crate::accepted`]) unless `fake`; the overrides are the user's own
+/// command line and apply after that. Returns the changes held back.
 pub fn agent_settings(
     overrides: &Overrides,
     config: Option<&Path>,
-) -> Result<(diving_core::config::Config, Paths), String> {
+    fake: bool,
+) -> Result<(diving_core::config::Config, Paths, Vec<String>), String> {
     let paths = Paths::current();
-    let mut cfg = setup::load_config(&paths, config)?;
+    let loaded = setup::load_config(&paths, config)?;
+    let g = crate::accepted::apply(&paths, loaded, fake);
+    let mut cfg = g.config;
     overrides.apply(&mut cfg.agent);
     cfg.agent.validate()?;
-    Ok((cfg, paths))
+    Ok((cfg, paths, g.held))
 }
 
 /// The service that `diving config set-key` saves a key for, and the
@@ -606,7 +613,7 @@ pub fn key_service(
     overrides: &Overrides,
     config: Option<&Path>,
 ) -> Result<(Service, Option<String>), String> {
-    let (cfg, _) = agent_settings(overrides, config)?;
+    let (cfg, _, _) = agent_settings(overrides, config, false)?;
     Ok((Service::of(&cfg.agent)?, cfg.agent.api_key_env))
 }
 
@@ -641,7 +648,8 @@ pub fn run(a: &RunArgs) -> Finished {
 
 fn start(a: &RunArgs) -> Result<Finished, String> {
     let task = task_text(&a.task)?;
-    let (config, paths) = agent_settings(&a.overrides, a.opts.config.as_deref())?;
+    let (config, paths, held) =
+        agent_settings(&a.overrides, a.opts.config.as_deref(), a.opts.fake)?;
     let s = Settings::resolve(&config.agent, &env_var, &saved_key)?;
     let http = Http::new(s.timeout, s.max_retries, s.service.is_loopback())?;
     let system = system_prompt();
@@ -657,7 +665,7 @@ fn start(a: &RunArgs) -> Result<Finished, String> {
         ),
     };
     let endpoint = s.service.endpoint();
-    let setup = setup::build_with(&a.opts, "agent", paths, config.clone())?;
+    let setup = setup::build_with(&a.opts, "agent", paths, config.clone(), &held)?;
     let engine = setup.engine.clone();
     engine.set_client(&format!("diving run ({})", one_line_cut(&s.model, 60)));
     let typed = config.privacy.log_typed_text;

@@ -4,6 +4,7 @@
 // commands in `control` print to it.
 #![deny(clippy::print_stdout)]
 
+mod accepted;
 mod agent;
 mod clients;
 mod control;
@@ -213,6 +214,18 @@ enum ConfigAction {
     /// Open Diving's settings file in an editor, writing the commented
     /// defaults first if it does not exist yet.
     Edit,
+    /// Use settings that let agents do more. Diving keeps its current
+    /// values for such changes in the settings file (an agent could have
+    /// made them) until you accept them here, with a click or key press of
+    /// your own on Diving's question. Exits with 1 if they stay held back.
+    Accept {
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Seconds to wait for your answer.
+        #[arg(long, value_name = "SECS", default_value_t = 120,
+              value_parser = clap::value_parser!(u64).range(5..=3600))]
+        timeout: u64,
+    },
     /// Save the API key `diving run` uses, in Windows Credential Manager
     /// (for this Windows user on this computer), or remove it with --remove.
     /// The key is read without being shown, or from stdin when piped. It is
@@ -316,6 +329,9 @@ fn main() -> ExitCode {
             ConfigAction::Path => control::config_path(),
             ConfigAction::Check { file } => control::config_check(file.as_deref()),
             ConfigAction::Edit => control::config_edit(),
+            ConfigAction::Accept { file, timeout } => {
+                control::config_accept(file.as_deref(), Duration::from_secs(timeout))
+            }
             ConfigAction::SetKey {
                 provider,
                 base_url,

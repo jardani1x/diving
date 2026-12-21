@@ -47,6 +47,10 @@ cargo test -p diving --test desktop -- --ignored --test-threads=1          # div
 cargo test -p diving-app --test app -- --ignored --test-threads=1          # the tray app
 ```
 
+A test that starts `diving` on the real desktop with settings looser than
+the defaults must record them as accepted first, or Diving holds them back
+(see `settings()` in `crates/diving/tests/desktop.rs`).
+
 What CI cannot do (real mouse and keyboard, touch, pen, scaling, several
 monitors, assistive tools) is in [TESTING.md](TESTING.md), the list to run
 by hand before a release.

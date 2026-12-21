@@ -667,6 +667,11 @@ impl Paths {
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
     }
+
+    /// The settings the user last accepted, sealed (see [`crate::guard`]).
+    pub fn accepted_file(&self) -> PathBuf {
+        self.data_dir.join("accepted-settings.bin")
+    }
 }
 
 /// The commented file written on first run. Kept in sync with the defaults

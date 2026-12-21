@@ -21,6 +21,12 @@ pub const ID_RESUME: i32 = 111;
 pub const ID_STAY: i32 = 112;
 /// The resume question's title (how `resume.rs` finds an open one).
 pub const RESUME_TITLE: &str = "Diving: resume agents?";
+/// The question before settings that loosen Diving's safety are used.
+pub const ID_ACCEPT: i32 = 121;
+pub const ID_KEEP: i32 = 122;
+pub const ACCEPT_TITLE: &str = "Diving: accept new settings?";
+/// Changes shown in that question; the terminal lists them all.
+const MAX_CHANGES: usize = 6;
 
 /// How long the buttons that grant something stay disabled after the
 /// question appears, so a click or key press meant for the window that was
@@ -197,6 +203,54 @@ pub fn resume_question(reason: &str, timeout: Duration) -> Question {
         timeout,
         who_answers: "Only a click or key press of yours counts.".into(),
         on_timeout: "If you do not answer, agents stay stopped and this closes".into(),
+        near: None,
+    }
+}
+
+/// The question `diving config accept` asks. `changes` come from the
+/// settings file, which an agent may have written: each is one line, cut
+/// short, and presented as what the file asks for.
+pub fn accept_question(changes: &[String], timeout: Duration) -> Question {
+    let mut paragraphs = vec![
+        "Diving's settings file asks for changes that let agents do more than the settings \
+         Diving uses now:"
+            .to_string(),
+    ];
+    for c in changes.iter().take(MAX_CHANGES) {
+        paragraphs.push(format!("\u{2022} {}", one_line_cut(c, MAX_REASON)));
+    }
+    if changes.len() > MAX_CHANGES {
+        paragraphs.push(format!(
+            "and {} more, listed in the terminal.",
+            changes.len() - MAX_CHANGES
+        ));
+    }
+    paragraphs.push(
+        "Accept only if you made these changes yourself: an agent could have edited the file. \
+         Otherwise Diving keeps using its current values for them."
+            .into(),
+    );
+    Question {
+        title: ACCEPT_TITLE.into(),
+        heading: "Use the new settings?".into(),
+        paragraphs,
+        choices: vec![
+            Choice {
+                id: ID_ACCEPT,
+                label: "Accept".into(),
+                grants: true,
+            },
+            Choice {
+                id: ID_KEEP,
+                label: "Keep current".into(),
+                grants: false,
+            },
+        ],
+        default: ID_KEEP,
+        timeout,
+        who_answers: "Only a click or key press of yours counts.".into(),
+        on_timeout: "If you do not answer, Diving keeps its current settings and this closes"
+            .into(),
         near: None,
     }
 }
@@ -522,6 +576,48 @@ mod tests {
         assert_eq!(
             place(Rect::new(100, 50, 300, 200), size, None),
             Point::new(100, 50)
+        );
+    }
+
+    #[test]
+    fn the_accept_question_shows_changes_as_the_files_words() {
+        let many: Vec<String> = (0..9)
+            .map(|i| format!("apps.deny no longer lists \"a{i}.exe\""))
+            .collect();
+        let q = accept_question(&many, Duration::from_secs(60));
+        assert!(q.is_well_formed());
+        assert_eq!(q.default, ID_KEEP);
+        assert!(q.choice(ID_ACCEPT).unwrap().grants);
+        assert!(!q.choice(ID_KEEP).unwrap().grants);
+        // The heading and the title are Diving's own words.
+        assert_eq!(q.title, ACCEPT_TITLE);
+        assert!(
+            q.paragraphs
+                .iter()
+                .any(|p| p == "and 3 more, listed in the terminal.")
+        );
+        assert_eq!(
+            q.paragraphs
+                .iter()
+                .filter(|p| p.starts_with('\u{2022}'))
+                .count(),
+            6
+        );
+        // Text from the file stays on one line and short.
+        let evil = vec![format!(
+            "agent.base_url = \"x\n\u{202e}{}\"",
+            "y".repeat(500)
+        )];
+        let q = accept_question(&evil, Duration::from_secs(60));
+        let line = &q.paragraphs[1];
+        assert!(
+            !line.contains('\n') && !line.contains('\u{202e}'),
+            "{line:?}"
+        );
+        assert!(
+            line.chars().count() <= MAX_REASON + 3,
+            "{}",
+            line.chars().count()
         );
     }
 }

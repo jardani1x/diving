@@ -108,7 +108,10 @@ name.
 
 Settings: `diving config path` prints where the settings file is, `diving
 config check` checks it, and `diving config edit` opens it (Diving reads it
-when it starts).
+when it starts). Changes that let agents do more, such as the profile
+`autonomous`, wait until you run `diving config accept` and answer its
+question: an agent could have typed them into the file. Every setting is
+in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ### Logs and reports
 

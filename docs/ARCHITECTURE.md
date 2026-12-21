@@ -89,6 +89,7 @@ as off-limits to agents in every process.
 |---|---|
 | Settings | `%APPDATA%\Diving\config.toml` ([CONFIGURATION.md](CONFIGURATION.md)) |
 | Audit logs and recorded screenshots | `%LOCALAPPDATA%\Diving\logs` |
+| The settings last used, sealed (DPAPI) | `%LOCALAPPDATA%\Diving\accepted-settings.bin` ([why](CONFIGURATION.md#changes-that-let-agents-do-more-wait-for-your-ok)) |
 | HTTP token | `%LOCALAPPDATA%\Diving\http-token` (your account only) |
 | Saved API keys | Windows Credential Manager, `Diving/<host>` |
 | Programs (MSI) | `%LOCALAPPDATA%\Programs\Diving` |

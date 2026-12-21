@@ -34,21 +34,24 @@ pub struct Setup {
 
 pub fn build(opts: &ServeOpts, transport: &str) -> Result<Setup, String> {
     let paths = Paths::current();
-    let config = load_config(&paths, opts.config.as_deref())?;
-    build_with(opts, transport, paths, config)
+    let loaded = load_config(&paths, opts.config.as_deref())?;
+    let g = crate::accepted::apply(&paths, loaded, opts.fake);
+    build_with(opts, transport, paths, g.config, &g.held)
 }
 
-/// [`build`] with settings already loaded (and checked).
+/// [`build`] with settings already loaded, checked and guarded
+/// ([`crate::accepted::apply`]); `held` lists the changes held back.
 pub fn build_with(
     opts: &ServeOpts,
     transport: &str,
     paths: Paths,
     config: Config,
+    held: &[String],
 ) -> Result<Setup, String> {
     let logs = paths.logs_dir();
     audit::prune(&logs, config.privacy.log_retention_days, SystemTime::now());
     let session = audit::new_session_id();
-    let header = json!({
+    let mut header = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "transport": transport,
         "platform": if opts.fake { "fake" } else { std::env::consts::OS },
@@ -56,6 +59,10 @@ pub fn build_with(
         "dry_run": config.policy.dry_run,
         "pid": std::process::id(),
     });
+    if !held.is_empty() {
+        // Settings the file asks for but that wait for the user's OK.
+        header["held_back"] = json!(held);
+    }
     let audit = match AuditLog::open(&logs, &session, header) {
         Ok(a) => a,
         Err(e) => {

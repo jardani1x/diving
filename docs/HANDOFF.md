@@ -268,6 +268,13 @@ the log shows what an agent would have seen.
     the call waits until it has; the outline is click-through (layered and
     transparent) and lies outside its target. Without this, invariant 7
     would refuse a click under a pill.
+15. Settings that let agents do more wait for the user's own press
+    (`diving config accept`). `diving_core::guard::tighten` keeps, field by
+    field, the value Diving last used; the record of it is sealed with
+    DPAPI (`diving_windows::protect`, `crates/diving/src/accepted.rs`), and
+    a missing or unreadable record counts as the defaults. Startup never
+    waits for an answer. A new setting that gives agents power must be
+    added to `tighten` with a test [CI: `loosened_settings_wait_for_the_users_ok`].
 
 ### 3.5 Code conventions
 
@@ -607,7 +614,6 @@ uninstall, first run, and the docs. Record each round in PLAN.md.
 | One display at 100 % on the runner | Multi-monitor and high-DPI paths are only unit-tested | The manual checklist; the coordinate maths has unit tests |
 | One shared Engine in HTTP mode | Two HTTP agents share element refs and settings (not grants: those are per connection) | Documented in `http.rs` and the README: one agent per HTTP server; prefer stdio, one process per agent |
 | An HTTP client that disconnects without `DELETE` or a cancel | Its running call goes on until the tool's own limit (the MCP spec says a disconnect is not a cancellation) | The user's stop ends it; tools are bounded in time; revisit if a client is seen doing this |
-| An agent can open Diving's settings file in an editor (`launch` Notepad on `config.toml`, or File > Open) and type a looser policy | The edit takes effect the next time Diving starts [src: `Config::load` runs only in `setup.rs`]; in `autonomous` nothing asks first | Phase 6.7 (safety review): on start, compare the settings with the last ones the user accepted (a hash in the data directory); if the change loosens the policy (profile, lists, `allow_input`, limits), ask with the physical-click question (`confirm::ask`) before using it, else keep the old settings. Refusing paths in `launch` alone is not enough (File > Open) |
 | A stuck platform call holds the engine mutex | That agent's later calls wait | UIA calls time out and abandon stuck workers; keep every new platform call bounded in time |
 
 ## 9. Delegation prompts

@@ -307,7 +307,21 @@ on it.
   *Progress: 6.1 `diving-app` (CI run 50849859805, after a fix: the agent
   process's tray must not offer Quit); 6.2–6.5 release build, MSI (WiX
   5.0.2), ZIP and install test: exit criterion met in CI run 50850890722;
-  6.6 docs. Left: 6.7, three review rounds.*
+  6.6 docs (CI run 50852779801). Left: 6.7, three review rounds.*
+  *6.7 round 1, safety and security (every §3.4 invariant against its
+  tests): (1) an agent typing into Notepad through Diving could loosen
+  `config.toml` (profile, deny list, stop keys), effective at the next
+  start: now every loosening change waits for the user's own press
+  (`diving config accept`), the accepted settings are sealed with DPAPI,
+  and `doctor`, `config check` and the session log list what waits
+  (`diving_core::guard`, invariant 15); (2) the same edit could set
+  `agent.base_url` and `api_key_env = "ANTHROPIC_API_KEY"` and send the
+  user's key to any server on the next `diving run`: both are guarded;
+  (3) `diving config set-key` took its default host from that unguarded
+  `base_url`, so the user could save their key for the agent's server:
+  it now uses the guarded value; (4) invariant 4 (no input while the stop
+  hooks are down) had no test: `no_input_is_sent_while_the_stop_keys_are_not_armed`,
+  mutation-checked.*
 
 Each phase ends with a self-review pass (at least three concrete weaknesses
 found and fixed) before the next starts.

@@ -69,6 +69,8 @@ pub struct FakePlatform {
     epoch: Instant,
     own_pid: u32,
     real_time: bool,
+    /// The input hooks cannot start (as when Windows refuses them).
+    broken_hooks: bool,
 }
 
 /// Build an element. Children get their window and pid from [`FakeBuilder::window`].
@@ -435,7 +437,14 @@ impl FakePlatform {
             epoch: Instant::now(),
             own_pid: 4242,
             real_time: false,
+            broken_hooks: false,
         }
+    }
+
+    /// The emergency stop's input hooks never start.
+    pub fn with_broken_hooks(mut self) -> FakePlatform {
+        self.broken_hooks = true;
+        self
     }
 
     /// Sleep for real instead of advancing the virtual clock.
@@ -459,7 +468,7 @@ impl FakePlatform {
 
 impl Platform for FakePlatform {
     fn activate(&self) -> ToolResult<()> {
-        self.safety.set_hooks_alive(true);
+        self.safety.set_hooks_alive(!self.broken_hooks);
         Ok(())
     }
 

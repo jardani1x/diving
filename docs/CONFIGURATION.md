@@ -18,6 +18,36 @@ Changes apply to agents that connect after you save the file. An agent that
 is already connected keeps the settings it started with until its app
 restarts it.
 
+### Changes that let agents do more wait for your OK
+
+The settings file is an ordinary file, and an agent that can type could
+edit it. So when the file lets agents do more than the settings Diving
+used last, Diving keeps its current value for each such change until you
+accept it:
+
+```
+diving config check      lists the changes waiting for your OK
+diving config accept     shows them in Diving's question; only your own click or key press accepts
+```
+
+These count as letting agents do more: a profile that asks less
+(`observe` < `strict` < `assist` < `autonomous`); `dry_run`,
+`mask_passwords`, `confirm_clipboard_read`, `double_escape`,
+`pause_on_user_input` or `show_overlay` turned off; `allow_input` turned
+on; a higher `max_actions_per_minute` or `max_type_chars`; a shorter
+`user_idle_ms`; `highlight_ms` set to 0; entries taken out of `apps.deny`,
+`apps.read_only` or the `[risk]` lists; a wider `apps.allow`; added
+`http.allowed_origins`; a different `stop.hotkey`; and a different
+`agent.base_url` or `agent.api_key_env` (together they say where a key
+is sent). Every other change, and every change that tightens, applies at
+once. `diving doctor` warns while changes wait, and each session's log
+lists them (`held_back`).
+
+Diving keeps the settings it used, sealed for your Windows account, in
+`accepted-settings.bin` next to the logs folder. Deleting it makes Diving
+compare with the defaults. With `--fake` (a simulated desktop) nothing is
+held back.
+
 Logs are kept in `%LOCALAPPDATA%\Diving\logs` (see `diving logs`).
 
 ## `[policy]`: what agents may do

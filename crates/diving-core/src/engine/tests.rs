@@ -1482,3 +1482,42 @@ fn record_screenshots_is_off_by_default() {
     assert!(!log.contains("\"screenshot\""), "{log}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Invariant 4: without the hooks the stop keys cannot work, so no mouse or
+/// keyboard input is sent; element actions, which the user's input does
+/// not race, still work.
+#[test]
+fn no_input_is_sent_while_the_stop_keys_are_not_armed() {
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::new(safety.clone(), FakeDesktop::demo()).with_broken_hooks());
+    let engine = Engine::new(
+        fake.clone(),
+        safety.clone(),
+        Config::default(),
+        AuditLog::disabled("test"),
+    );
+    let t = T {
+        engine,
+        fake,
+        safety,
+    };
+    for (tool, args) in [
+        ("click", json!({"x": 400, "y": 300, "space": "screen"})),
+        ("type", json!({"text": "hi"})),
+        ("key", json!({"keys": "ctrl+s"})),
+    ] {
+        let msg = t.err(tool, args);
+        assert!(msg.contains("not armed"), "{tool}: {msg}");
+    }
+    assert!(
+        t.fake.desk().events.is_empty(),
+        "{:?}",
+        t.fake.desk().events
+    );
+    let r = ref_of(
+        &t.ok("find", json!({"role": "checkbox", "all_windows": true}))
+            .text,
+        "Request a read receipt",
+    );
+    t.ok("element", json!({"ref": r, "action": "toggle"}));
+}
