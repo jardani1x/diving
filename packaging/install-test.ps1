@@ -56,6 +56,14 @@ try {
         Check ($code -eq 0) "the upgrade over a running diving-app exits 0 (got $code)"
         $installer = New-Object -ComObject WindowsInstaller.Installer
         $products = @($installer.RelatedProducts("{FC7DF11F-8469-4137-9366-B44EA61EE3DA}"))
+        foreach ($p in $products) {
+            "installed: $p version $($installer.ProductInfo($p, 'VersionString'))"
+        }
+        if ($products.Count -ne 1) {
+            # Why the earlier version stayed: what the upgrade found and did.
+            Select-String -Path "$Dist\upgrade.log" -Pattern "FindRelatedProducts|RemoveExistingProducts|WIX_UPGRADE_DETECTED|Related product|ProductCode|MigrateFeatureStates|Doing action: Install|Note: 1: 2|Return value" |
+                Select-Object -First 60 | ForEach-Object { $_.Line }
+        }
         Check ($products.Count -eq 1) "one Diving is installed after the upgrade (found $($products.Count))"
         $v = $installer.ProductInfo($products[0], "VersionString")
         Check ($v -eq $nextVersion) "the installed version is $nextVersion (got $v)"
