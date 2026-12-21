@@ -35,11 +35,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, ChangeWindowMessageFilterEx, CreateIconIndirect, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow, GetSystemMetrics, HICON, ICONINFO,
     KillTimer, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, MessageBoxW, PostMessageW, RegisterWindowMessageW,
-    SM_CXSMICON, SM_MENUDROPALIGNMENT, SW_SHOWNORMAL, SetForegroundWindow, SetMenuDefaultItem,
-    SetTimer, SetWindowTextW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
-    TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_NULL, WM_TIMER,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    MF_SEPARATOR, MF_STRING, MSGFLT_ALLOW, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterWindowMessageW, SM_CXSMICON, SM_MENUDROPALIGNMENT, SW_SHOWNORMAL, SetForegroundWindow,
+    SetMenuDefaultItem, SetTimer, SetWindowTextW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTALIGN,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_NULL,
+    WM_TIMER, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -59,6 +59,8 @@ pub const ID_LOGS: u16 = 102;
 pub const ID_SETTINGS: u16 = 103;
 pub const ID_ABOUT: u16 = 104;
 pub const ID_RESUME: u16 = 105;
+pub const ID_DOCTOR: u16 = 106;
+pub const ID_QUIT: u16 = 107;
 
 /// The tray window's text says what this process does with the icon, for
 /// `diving doctor`, tests and Spy++. The window itself is never shown.
@@ -79,6 +81,11 @@ pub struct TrayInfo {
     pub config_file: PathBuf,
     /// How the keyboard stops agents, for the About box ("" if it cannot).
     pub stop_keys: String,
+    /// `diving.exe`, for "Run doctor" (no item when None).
+    pub doctor: Option<PathBuf>,
+    /// A "Quit" item, which ends this UI thread: for `diving-app`, whose
+    /// only job is the icon. Agents' processes keep theirs while they run.
+    pub quit: bool,
 }
 
 struct Tray {
@@ -426,6 +433,12 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
     let Some(view) = TRAY.with(|t| t.try_borrow().ok()?.as_ref().map(|t| t.view.clone())) else {
         return;
     };
+    let (has_doctor, has_quit) = TRAY
+        .with(|t| {
+            let t = t.try_borrow().ok()?;
+            t.as_ref().map(|t| (t.info.doctor.is_some(), t.info.quit))
+        })
+        .unwrap_or((false, false));
     let stopped = view == TrayView::Stopped;
     let header = wide(&tray_model::header(&view));
     // SAFETY: a menu we create, show and destroy here, owned by our window.
@@ -451,8 +464,14 @@ fn show_menu(hwnd: HWND, x: i32, y: i32) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_LOGS as usize, w!("Open &logs folder"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Open s&ettings"));
+        if has_doctor {
+            let _ = AppendMenuW(menu, MF_STRING, ID_DOCTOR as usize, w!("Run &doctor"));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, ID_ABOUT as usize, w!("&About Diving"));
+        if has_quit {
+            let _ = AppendMenuW(menu, MF_STRING, ID_QUIT as usize, w!("&Quit"));
+        }
         let default = if stopped { ID_RESUME } else { ID_STOP };
         let _ = SetMenuDefaultItem(menu, u32::from(default), 0);
         // The menu closes when the user clicks elsewhere only if its window
@@ -500,7 +519,50 @@ fn command(id: u16, hwnd: HWND) {
             }
         }
         ID_ABOUT => about(hwnd, info.as_ref()),
+        // Any program could send these; the menu shows them only when the
+        // tray has them, and they do nothing otherwise.
+        ID_DOCTOR => {
+            if let Some(exe) = info.and_then(|i| i.doctor) {
+                run_doctor(hwnd, &exe);
+            }
+        }
+        ID_QUIT if info.is_some_and(|i| i.quit) => {
+            // SAFETY: ends this (the UI) thread's message loop; the UI
+            // thread then hands the icon on and cleans up.
+            unsafe { PostQuitMessage(0) };
+        }
         _ => {}
+    }
+}
+
+/// `diving doctor --pause` in a console window of its own.
+fn run_doctor(hwnd: HWND, exe: &Path) {
+    let file = wide(&exe.to_string_lossy());
+    // SAFETY: NUL-terminated strings that outlive the call.
+    let r = unsafe {
+        ShellExecuteW(
+            Some(hwnd),
+            w!("open"),
+            PCWSTR(file.as_ptr()),
+            w!("doctor --pause"),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if r.0 as usize <= 32 {
+        let text = wide(&format!(
+            "Could not start {}.\n\nRun `diving doctor` in a terminal instead.",
+            exe.display()
+        ));
+        // SAFETY: a modal box owned by our window; the strings outlive it.
+        unsafe {
+            MessageBoxW(
+                Some(hwnd),
+                PCWSTR(text.as_ptr()),
+                w!("Diving"),
+                MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+            );
+        }
     }
 }
 

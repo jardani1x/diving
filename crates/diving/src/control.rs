@@ -476,6 +476,13 @@ pub fn doctor(as_json: bool, opts: &ServeOpts) -> ExitCode {
     }
 }
 
+/// Wait for Enter (or the end of input).
+pub fn pause() {
+    println!();
+    println!("Press Enter to close this window.");
+    let _ = std::io::stdin().read_line(&mut String::new());
+}
+
 /// `diving config path`.
 pub fn config_path() -> ExitCode {
     let file = Paths::current().config_file();

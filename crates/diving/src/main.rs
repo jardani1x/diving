@@ -160,6 +160,10 @@ enum Command {
         /// Print the results as JSON.
         #[arg(long)]
         json: bool,
+        /// Wait for Enter before exiting (for a console window of its own,
+        /// as the tray's "Run doctor" opens).
+        #[arg(long)]
+        pause: bool,
         #[command(flatten)]
         opts: ServeOpts,
     },
@@ -282,7 +286,13 @@ fn main() -> ExitCode {
         Command::Report { session, output } => {
             control::report(session.as_deref(), output.as_deref())
         }
-        Command::Doctor { json, opts } => control::doctor(json, &opts),
+        Command::Doctor { json, pause, opts } => {
+            let code = control::doctor(json, &opts);
+            if pause {
+                control::pause();
+            }
+            code
+        }
         Command::Setup {
             app,
             list,

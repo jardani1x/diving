@@ -16,6 +16,8 @@ pub mod tray_model;
 #[cfg(windows)]
 mod acl;
 #[cfg(windows)]
+pub mod app;
+#[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod clipboard;

@@ -145,6 +145,8 @@ impl WindowsPlatform {
                 logs_dir,
                 config_file,
                 stop_keys: stop_keys(self.double_escape, self.hotkey.as_ref()),
+                doctor: std::env::current_exe().ok(),
+                quit: false,
             });
         }
         self
@@ -507,7 +509,7 @@ impl Platform for WindowsPlatform {
 }
 
 /// How the keyboard stops agents, in words ("" when it cannot).
-fn stop_keys(double_escape: bool, hotkey: Option<&Combo>) -> String {
+pub(crate) fn stop_keys(double_escape: bool, hotkey: Option<&Combo>) -> String {
     let hotkey = hotkey.map(|c| {
         c.canonical()
             .split('+')

@@ -1337,6 +1337,8 @@ fn tray_settings(name: &str) -> diving_windows::ui::Settings {
             logs_dir: dir.join("logs"),
             config_file: dir.join("config.toml"),
             stop_keys: "press Esc twice".into(),
+            doctor: None,
+            quit: true,
         }),
     }
 }

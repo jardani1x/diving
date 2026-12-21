@@ -300,6 +300,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "diving-app"
+version = "0.1.0"
+dependencies = [
+ "diving-windows",
+ "embed-manifest",
+ "windows",
+]
+
+[[package]]
 name = "diving-core"
 version = "0.1.0"
 dependencies = [

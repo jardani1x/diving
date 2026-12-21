@@ -61,3 +61,5 @@ jobs:
           cargo test -p diving-windows --test e2e --locked -- --ignored --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p diving --test desktop --locked -- --ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p diving-app --test app --locked -- --ignored --test-threads=1 --nocapture

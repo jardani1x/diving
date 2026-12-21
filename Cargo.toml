@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/diving-core", "crates/diving-windows", "crates/diving"]
+members = ["crates/diving-core", "crates/diving-windows", "crates/diving", "crates/diving-app"]
 
 [workspace.package]
 version = "0.1.0"
