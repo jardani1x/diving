@@ -815,6 +815,39 @@ max_retries = 2
 mod tests {
     use super::*;
 
+    /// docs/CONFIGURATION.md, which the template links to, names every
+    /// section and setting in it (commented-out ones too).
+    #[test]
+    fn the_reference_documents_every_setting() {
+        let doc = include_str!("../../../docs/CONFIGURATION.md");
+        let mut missing = Vec::new();
+        let mut checked = 0;
+        for line in DEFAULT_CONFIG_TOML.lines() {
+            let line = line.trim_start_matches("# ");
+            if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                if !doc.contains(&format!("## `[{section}]`")) {
+                    missing.push(format!("[{section}]"));
+                }
+            } else if let Some((key, _)) = line.split_once(" = ")
+                && !key.is_empty()
+                && key.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            {
+                checked += 1;
+                if !doc.contains(&format!("`{key}`")) {
+                    missing.push(key.to_string());
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "not in docs/CONFIGURATION.md: {missing:?}"
+        );
+        assert!(
+            checked >= 45,
+            "only {checked} settings found in the template"
+        );
+    }
+
     #[test]
     fn default_file_matches_default_config() {
         let parsed = Config::from_toml(DEFAULT_CONFIG_TOML, Path::new("config.toml")).unwrap();

@@ -2,10 +2,45 @@
 
 Let any AI agent see and operate the Windows desktop, safely.
 
-Work in progress: see [docs/PLAN.md](docs/PLAN.md) for the implementation plan and status,
-and [docs/HANDOFF.md](docs/HANDOFF.md) for the step-by-step guide to the remaining work.
-There is no installer yet; build with `cargo build --release` (Rust 1.97, pinned in
-`rust-toolchain.toml`) and use `target\release\diving.exe`.
+Diving is an MCP server for Windows 10 (version 2004 or later) and
+Windows 11. An agent connected to it can read the screen the way a screen
+reader does (UI Automation), take screenshots, and click, type, scroll and
+start apps. You keep control: risky actions ask you first, Esc twice stops
+every agent, private apps are hidden from them, and every action is logged.
+It works with any agent app that speaks MCP (Claude Desktop, Claude Code,
+Codex, Gemini CLI, LM Studio, Cursor, ...) and with any model behind it,
+in the cloud or on your PC; `diving run` is a built-in agent for Claude or
+any service with OpenAI's Chat Completions API.
+
+## Install
+
+Download `diving-<version>-x64.msi` and run it. It installs for your
+Windows account only, without administrator rights:
+
+- `diving.exe` and `diving-app.exe` go to `%LOCALAPPDATA%\Programs\Diving`,
+  which is added to your PATH (open a new terminal to use `diving`);
+- `diving-app` shows Diving's icon in the notification area from sign-in,
+  so you can stop agents before any is connected. It is in the Start menu
+  as "Diving"; its menu can run `diving doctor` and quit.
+
+Uninstall it from Settings > Apps. Your settings and logs stay (see
+[Files](docs/ARCHITECTURE.md#files)).
+
+Prefer no installer? `diving-<version>-x64.zip` holds the same two
+programs: unzip it anywhere. Nothing is added to PATH or to sign-in.
+
+Then run `diving doctor` to check that everything works, and connect an
+agent as below.
+
+To build from source, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Documentation
+
+- [docs/TOOLS.md](docs/TOOLS.md): the tools agents get, and their arguments
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every setting
+- [SECURITY.md](SECURITY.md): what Diving protects against, what it cannot, and how to report a problem
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how it works
+- [docs/TESTING.md](docs/TESTING.md): the tests to run by hand before a release
 
 ## Connect an agent
 
@@ -185,14 +220,23 @@ Limits to know:
   The on-screen keyboard, voice control and a screen reader's default
   action are input made by programs, so they cannot answer them: use Tab to
   reach a button, then Space.
-- A stop lasts while any Diving process runs. When every agent app has
-  closed its Diving server, the next one starts unstopped, and until then
-  `diving stop` says there is nothing to stop.
+- A stop lasts while any Diving program runs. The tray app (`diving-app`)
+  runs from sign-in, so normally that is until you sign out. Without it
+  (the ZIP, or after "Quit"), when every agent app has closed its Diving
+  server, the next one starts unstopped.
 
 ## When something does not work
 
 Run `diving doctor`. It checks the settings, the audit log folder, your
 desktop session, screen scaling, UI Automation, screen capture, the
-emergency stop keys, text recognition, the stop and the tray icon, and says
-how to fix what is wrong. It exits with 1 if a check failed; `--json` gives
+emergency stop keys, text recognition, the stop, the tray icon and the
+built-in agent's settings, and says how to fix what is wrong. It exits with 1 if a check failed; `--json` gives
 the same report for scripts. The checks change nothing you would notice.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Diving's design drew on
+[REA](https://github.com/morluto/rea) and
+[Freefall](https://github.com/walidboulanouar/freefall), both MIT; its list
+of UI toolkit markers is ported from REA. Their notices, and those of every
+crate Diving ships, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

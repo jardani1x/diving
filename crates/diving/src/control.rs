@@ -400,7 +400,11 @@ fn open_folder(_dir: &Path) -> bool {
 
 /// `diving tools`: the tools agents get, as JSON in MCP's form, or one line
 /// each.
-pub fn tools(list: bool) -> ExitCode {
+pub fn tools(list: bool, markdown: bool) -> ExitCode {
+    if markdown {
+        print!("{}", crate::tooldoc::markdown());
+        return ExitCode::SUCCESS;
+    }
     if list {
         for d in diving_core::tools::definitions() {
             println!("{:<12} {}", d.name, d.title);

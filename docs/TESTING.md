@@ -82,6 +82,10 @@ question stays open and its status line names what it ignored.
 | 5.2 | Connect two agents, then end the first agent app | One icon all along; it stays when the first app ends |
 | 5.3 | Open logs folder; Open settings; About Diving | Explorer opens the logs; the settings open in your `.toml` editor or Notepad; About says how to stop and resume |
 | 5.4 | In a terminal, with no settings file: `diving config edit` | The commented defaults are written and open in your `.toml` editor or Notepad; the command says to run `diving config check` |
+| 5.5 | Sign out and in again with Diving installed (no agent app open) | The tray icon is there (`diving-app`); its menu has "Run doctor" and "Quit" |
+| 5.6 | "Run doctor" | A console window shows the doctor's report and stays open until you press Enter |
+| 5.7 | Press Esc twice, close every agent app, then start one and run `diving status` | Still stopped: the tray app kept the stop |
+| 5.8 | "Quit", then start "Diving" from the Start menu; start it a second time | The icon goes, then comes back; the second start says Diving is already running |
 
 ## 6. Privacy
 
@@ -119,3 +123,14 @@ question stays open and its status line names what it ignored.
 | 9.2 | `diving report last -o r.html`, then open `r.html` in a browser | The page shows the calls in order, declined or failed ones highlighted; the browser's console shows no blocked or loaded resources |
 | 9.3 | `diving logs --open` | Explorer opens the logs folder |
 | 9.4 | Set `record_screenshots = true` under `[privacy]`, ask an agent to type into Notepad, then `diving report last -o r.html` and open it | The typing row links to a picture of the desktop; a password field or private app in it is black; the picture is in `logs\session-<id>\` |
+
+## 10. Install, upgrade, uninstall
+
+| # | Do | Must happen |
+|---|---|---|
+| 10.1 | As an ordinary user, double-click `diving-<version>-x64.msi` | It installs without asking for administrator rights; the tray icon appears; a new terminal finds `diving` (`diving --version`) |
+| 10.2 | `diving setup claude-desktop` from that terminal, restart Claude Desktop | Claude Desktop lists Diving's tools (the entry points to `%LOCALAPPDATA%\Programs\Diving\diving.exe`) |
+| 10.3 | Install a newer MSI over it while the tray app and an agent app run | Note what Windows does about the running programs (asks to close them, or to restart); afterwards one "Diving" is in Installed apps, with the new version |
+| 10.4 | Install an older MSI over a newer one | It refuses: a newer version is installed |
+| 10.5 | Uninstall from Settings > Apps | The programs, the Start menu entry, the sign-in entry and the PATH entry are gone; your settings and logs (`%APPDATA%\Diving`, `%LOCALAPPDATA%\Diving`) stay |
+| 10.6 | Unzip the ZIP anywhere and run `diving-app.exe` and `diving.exe doctor` from there | Both work; nothing is added to PATH or to sign-in |

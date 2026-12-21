@@ -114,8 +114,11 @@ Crates:
   `Engine`, and `FakePlatform`.
 - `crates/diving-windows`: `WindowsPlatform`, the only crate with Windows
   `unsafe` code; compiled for Windows only.
-- `crates/diving`: binaries `diving` (console: CLI, MCP stdio/HTTP, agent
-  loop) and `diving-app` (GUI launcher for the Start menu).
+- `crates/diving`: the console binary `diving` (CLI, MCP stdio/HTTP, agent
+  loop).
+- `crates/diving-app`: the GUI binary `diving-app` (the tray from sign-in;
+  its logic is `diving_windows::app`). Current layout:
+  [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 4. Tool surface (MCP and CLI share it)
 
@@ -301,6 +304,10 @@ on it.
   configuration, development docs. Exit: CI installs the MSI, runs
   `diving doctor` and an MCP session from the installed copy, uninstalls
   cleanly.
+  *Progress: 6.1 `diving-app` (CI run 50849859805, after a fix: the agent
+  process's tray must not offer Quit); 6.2–6.5 release build, MSI (WiX
+  5.0.2), ZIP and install test: exit criterion met in CI run 50850890722;
+  6.6 docs. Left: 6.7, three review rounds.*
 
 Each phase ends with a self-review pass (at least three concrete weaknesses
 found and fixed) before the next starts.

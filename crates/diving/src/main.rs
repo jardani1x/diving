@@ -13,6 +13,7 @@ mod logs;
 mod mcp;
 mod setup;
 mod textdiff;
+mod tooldoc;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -147,6 +148,9 @@ enum Command {
         /// One line per tool instead: its name and title.
         #[arg(long)]
         list: bool,
+        /// The reference page (docs/TOOLS.md) instead, as Markdown.
+        #[arg(long, conflicts_with = "list")]
+        markdown: bool,
     },
     /// Show, check or open Diving's settings file.
     Config {
@@ -276,7 +280,7 @@ fn main() -> ExitCode {
             },
             opts,
         }),
-        Command::Tools { list } => control::tools(list),
+        Command::Tools { list, markdown } => control::tools(list, markdown),
         Command::Logs {
             session,
             follow,
