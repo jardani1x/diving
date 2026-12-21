@@ -75,10 +75,13 @@ jobs:
         run: dotnet tool install --global wix --version 5.0.2
       - name: Build the MSI and ZIP
         shell: pwsh
-        run: pwsh packaging\build.ps1
-      - name: Install, check and uninstall the MSI
+        run: |
+          pwsh packaging\build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh packaging\build.ps1 -Version next -Out dist-next -MsiOnly
+      - name: Install, upgrade, check and uninstall the MSI
         shell: pwsh
-        run: pwsh packaging\install-test.ps1
+        run: pwsh packaging\install-test.ps1 -Next dist-next
       - name: Upload the MSI and ZIP
         uses: actions/upload-artifact@v7
         with:

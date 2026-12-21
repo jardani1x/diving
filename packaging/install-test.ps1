@@ -1,7 +1,9 @@
 # Install the MSI built in dist\, check the installed copy, and uninstall
 # it again, even when a check fails. Leaves install.log and uninstall.log
 # in dist\. Run from the repository root: pwsh packaging\install-test.ps1
-param([string]$Dist = "dist")
+# -Next names a folder with a newer MSI: it is installed over the first
+# while diving-app runs, and then uninstalled.
+param([string]$Dist = "dist", [string]$Next = "")
 
 $ErrorActionPreference = "Stop"
 $msi = (Get-ChildItem (Join-Path $Dist "*.msi") | Select-Object -First 1).FullName
@@ -40,6 +42,28 @@ try {
     Check ($LASTEXITCODE -eq 0) "diving doctor passes from the installed copy"
     python packaging\mcp_smoke.py $exe
     Check ($LASTEXITCODE -eq 0) "an MCP session with the installed copy works"
+
+    if ($Next) {
+        $newer = (Get-ChildItem (Join-Path $Next "*.msi") | Select-Object -First 1).FullName
+        $nextVersion = [regex]::Match($newer, "diving-(.+)-x64\.msi$").Groups[1].Value
+        $app = Start-Process (Join-Path $dir "diving-app.exe") -PassThru
+        Start-Sleep -Seconds 3
+        Check (-not $app.HasExited) "diving-app runs from the install folder"
+        $code = Msiexec @("/i", "`"$newer`"", "/qn", "/l*v", "`"$Dist\upgrade.log`"")
+        $app.Refresh()
+        $state = if ($app.HasExited) { "exited (code $($app.ExitCode))" } else { "still running" }
+        "::notice title=upgrade::msiexec exit code $code; diving-app $state"
+        Check ($code -eq 0) "the upgrade over a running diving-app exits 0 (got $code)"
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $products = @($installer.RelatedProducts("{FC7DF11F-8469-4137-9366-B44EA61EE3DA}"))
+        Check ($products.Count -eq 1) "one Diving is installed after the upgrade (found $($products.Count))"
+        $v = $installer.ProductInfo($products[0], "VersionString")
+        Check ($v -eq $nextVersion) "the installed version is $nextVersion (got $v)"
+        $version = & $exe --version
+        Check ($LASTEXITCODE -eq 0) "diving runs after the upgrade ($version)"
+        if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+        $msi = $newer
+    }
 }
 catch {
     $failure = $_

@@ -14,8 +14,11 @@ any service with OpenAI's Chat Completions API.
 
 ## Install
 
-Download `diving-<version>-x64.msi` and run it. It installs for your
-Windows account only, without administrator rights:
+Download `diving-<version>-x64.msi` and run it. The installer is not
+signed yet, so Windows SmartScreen may say it does not know the
+publisher: choose "More info", then "Run anyway", if you got the file
+from this project. It installs for your Windows account only, without
+administrator rights:
 
 - `diving.exe` and `diving-app.exe` go to `%LOCALAPPDATA%\Programs\Diving`,
   which is added to your PATH (open a new terminal to use `diving`);
@@ -23,11 +26,16 @@ Windows account only, without administrator rights:
   so you can stop agents before any is connected. It is in the Start menu
   as "Diving"; its menu can run `diving doctor` and quit.
 
-Uninstall it from Settings > Apps. Your settings and logs stay (see
-[Files](docs/ARCHITECTURE.md#files)).
+A newer MSI replaces the installed version; quit Diving from its tray
+menu first. Uninstall it from Settings > Apps. Run `diving setup <app>
+--remove` before that for each agent app you added it to, or the app
+will try to start a `diving.exe` that is gone. Your settings and logs
+stay (see [Files](docs/ARCHITECTURE.md#files)).
 
 Prefer no installer? `diving-<version>-x64.zip` holds the same two
 programs: unzip it anywhere. Nothing is added to PATH or to sign-in.
+Agent apps start Diving from the folder you ran `diving setup` in, so run
+it again if you move the folder.
 
 Then run `diving doctor` to check that everything works, and connect an
 agent as below.

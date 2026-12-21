@@ -1045,10 +1045,11 @@ mod worker_tests {
         let e = uia.sender().unwrap_err();
         assert_eq!(e.code, ErrorCode::Timeout, "{e:?}");
         uia.live.store(0, Ordering::SeqCst);
-        let (_tx, generation) = uia.sender().expect("a worker");
+        let (tx, generation) = uia.sender().expect("a worker");
         assert_eq!(uia.live.load(Ordering::SeqCst), 1);
-        // An abandoned worker ends once its channel closes, and frees its
-        // slot.
+        // An abandoned worker ends once its channel closes (the caller's
+        // sender goes when its call returns), and frees its slot.
+        drop(tx);
         uia.abandon(generation);
         let t = Instant::now();
         while uia.live.load(Ordering::SeqCst) != 0 {

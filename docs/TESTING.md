@@ -132,7 +132,7 @@ question stays open and its status line names what it ignored.
 | 10.2 | `diving setup claude-desktop` from that terminal, restart Claude Desktop | Claude Desktop lists Diving's tools (the entry points to `%LOCALAPPDATA%\Programs\Diving\diving.exe`) |
 | 10.3 | Install a newer MSI over it while the tray app and an agent app run | Note what Windows does about the running programs (asks to close them, or to restart); afterwards one "Diving" is in Installed apps, with the new version |
 | 10.4 | Install an older MSI over a newer one | It refuses: a newer version is installed |
-| 10.5 | Uninstall from Settings > Apps | The programs, the Start menu entry, the sign-in entry and the PATH entry are gone; your settings and logs (`%APPDATA%\Diving`, `%LOCALAPPDATA%\Diving`) stay |
+| 10.5 | `diving setup claude-desktop --remove`, then uninstall from Settings > Apps | The programs, the Start menu entry, the sign-in entry and the PATH entry are gone; your settings and logs (`%APPDATA%\Diving`, `%LOCALAPPDATA%\Diving`) stay |
 | 10.6 | Unzip the ZIP anywhere and run `diving-app.exe` and `diving.exe doctor` from there | Both work; nothing is added to PATH or to sign-in |
 
 ## 11. Settings that loosen Diving
