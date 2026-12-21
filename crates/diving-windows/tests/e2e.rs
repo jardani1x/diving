@@ -1337,8 +1337,10 @@ fn tray_settings(name: &str) -> diving_windows::ui::Settings {
             logs_dir: dir.join("logs"),
             config_file: dir.join("config.toml"),
             stop_keys: "press Esc twice".into(),
+            // As in an agent's own process (diving-app's tray, with Quit,
+            // is tested in crates/diving-app/tests/app.rs).
             doctor: None,
-            quit: true,
+            quit: false,
         }),
     }
 }
