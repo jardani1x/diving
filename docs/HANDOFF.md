@@ -569,23 +569,24 @@ upgrade without reading it); `build.ps1` (`-SetVersion`, `-MsiOnly`,
 version again, upgrade over a running `diving-app`, uninstall),
 `mcp_smoke.py`; the CI Package job; LICENSE and the generated
 THIRD_PARTY_NOTICES.md; the docs (DEVELOPMENT.md lists what is generated
-and which test guards it); the settings guard (invariant 15).
+and which test guards it); the settings guard (invariant 15); version
+information and the manifest in both programs, one resource file from
+`build.rs` (`winresource` plus `embed-manifest`'s XML: with two resource
+objects the GNU linker kept only one, and the manifest was lost), checked
+on the installed files by `install-test.ps1` (CI run 50863474274, commit
+c5e5a87).
 
 ### Follow-ups (not started)
 
-1. **Version resources.** `diving.exe` and `diving-app.exe` have no
-   VERSIONINFO, so Explorer shows no version and Windows Installer compares
-   them by hash (which works: CI job 156981506397). Add one from
-   `CARGO_PKG_VERSION` in `build.rs`, with a licence-checked crate.
-2. **Code signing.** Unsigned binaries and MSI trigger SmartScreen
+1. **Code signing.** Unsigned binaries and MSI trigger SmartScreen
    (documented in README). Sign only with a certificate the owner provides.
-3. **Server-side tool-result clearing** for long `diving run` sessions (see
+2. **Server-side tool-result clearing** for long `diving run` sessions (see
    the Phase 5 notes above): check the live documentation for the fields.
-4. **Hook time limits on a slow machine** were not simulated. Windows
+3. **Hook time limits on a slow machine** were not simulated. Windows
    removes a low-level hook that once answers too slowly; the liveness
    check before input re-arms it (`check_hooks`). A test would need a way
    to delay the hook callback on purpose.
-5. **`diving setup` entries** for VS Code and Windsurf (§8).
+4. **`diving setup` entries** for VS Code and Windsurf (§8).
 
 ## 7. Definition of done for the whole project
 
