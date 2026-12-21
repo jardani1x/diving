@@ -299,7 +299,7 @@ on it.
   comes from, never the key, without contacting the service); the docs
   named an unverified Ollama model and overstated how long a stop lasts
   after a run.*
-- [ ] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
+- [x] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
   uninstall checked on the runner; README, architecture, security, tools,
   configuration, development docs. Exit: CI installs the MSI, runs
   `diving doctor` and an MCP session from the installed copy, uninstalls
@@ -337,6 +337,28 @@ on it.
   Automation, the hooks and the UI thread, used no measurable CPU over
   10 s (below the 15.6 ms resolution of process times) with a 27.3 MB
   working set (`an_idle_server_uses_almost_no_cpu_or_memory`).*
+  *Not simulated: a slow machine against Windows' time limit for
+  low-level hooks; the liveness check before input re-arms a removed hook
+  (HANDOFF §6 follow-ups).*
+  *6.7 round 3, install, upgrade, uninstall and docs (Package job
+  156981506397, run 50860693089, commit f1a2405, all jobs green):
+  (1) installing a rebuilt MSI of the same version added a second
+  "Diving" beside the first, and msiexec still exited 0: now
+  `AllowSameVersionUpgrades`, tested by installing the same version built
+  again; (2) the upgrade test itself was wrong: PowerShell names ignore
+  case, so build.ps1's `-Version` was overwritten by `$version` and the
+  "next" MSI was 0.1.0 again: the parameter is `-SetVersion`; (3) upgrading
+  over a running `diving-app` was untested, and identical binaries would
+  not even be replaced: the next MSI now carries changed programs, and CI
+  checks that the running `diving-app.exe` is replaced, msiexec exits 0
+  without a restart, and one Diving of the new version remains; (4) the
+  README said to quit Diving before upgrading (not needed), and did not
+  mention SmartScreen on the unsigned installer, `diving setup --remove`
+  before uninstalling (agent apps would start a removed program), or
+  running setup again after moving the ZIP's folder.*
+  *Phase 6 exit criterion met: CI installs the MSI, runs `diving doctor`
+  and an MCP session from the installed copy, upgrades it and uninstalls
+  cleanly.*
 
 Each phase ends with a self-review pass (at least three concrete weaknesses
 found and fixed) before the next starts.

@@ -26,8 +26,9 @@ administrator rights:
   so you can stop agents before any is connected. It is in the Start menu
   as "Diving"; its menu can run `diving doctor` and quit.
 
-A newer MSI replaces the installed version; quit Diving from its tray
-menu first. Uninstall it from Settings > Apps. Run `diving setup <app>
+A newer MSI replaces the installed version, also while Diving runs; the
+tray icon keeps running the earlier version until you quit it or sign in
+again. Uninstall it from Settings > Apps. Run `diving setup <app>
 --remove` before that for each agent app you added it to, or the app
 will try to start a `diving.exe` that is gone. Your settings and logs
 stay (see [Files](docs/ARCHITECTURE.md#files)).
