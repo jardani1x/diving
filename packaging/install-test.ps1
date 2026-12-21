@@ -84,6 +84,8 @@ try {
         Check ($v -eq $nextVersion) "the installed version is $nextVersion (got $v)"
         $version = & $exe --version
         Check ($LASTEXITCODE -eq 0) "diving runs after the upgrade ($version)"
+        $tail = [IO.File]::ReadAllBytes((Join-Path $dir "diving-app.exe")) | Select-Object -Last 40
+        Check ([Text.Encoding]::ASCII.GetString($tail) -like "*diving-upgrade-test $nextVersion") "the running diving-app.exe was replaced by the new one"
         if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
         $msi = $newer
     }

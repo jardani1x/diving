@@ -80,7 +80,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh packaging\build.ps1 -Out dist-same -MsiOnly
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pwsh packaging\build.ps1 -SetVersion next -Out dist-next -MsiOnly
+          pwsh packaging\build.ps1 -SetVersion next -Changed -Out dist-next -MsiOnly
       - name: Install, upgrade, check and uninstall the MSI
         shell: pwsh
         run: pwsh packaging\install-test.ps1 -Same dist-same -Next dist-next

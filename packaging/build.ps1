@@ -4,8 +4,11 @@
 # Run from the repository root: pwsh packaging\build.ps1
 # -SetVersion builds the MSI with another version, or with "next" the next
 # patch version (to test upgrades); -MsiOnly skips the ZIP. (PowerShell
-# names ignore case: the parameter must not be called $Version.)
-param([string]$Out = "dist", [string]$SetVersion = "", [switch]$MsiOnly)
+# names ignore case: the parameter must not be called $Version.) -Changed
+# packs programs that differ from the build by a few bytes appended
+# after the program image (they run the same), so an upgrade test must
+# replace them.
+param([string]$Out = "dist", [string]$SetVersion = "", [switch]$MsiOnly, [switch]$Changed)
 
 $ErrorActionPreference = "Stop"
 function Invoke-Checked([string]$what, [scriptblock]$command) {
@@ -31,6 +34,19 @@ foreach ($f in "diving.exe", "diving-app.exe", "README.md", "LICENSE", "THIRD_PA
 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
+if ($Changed) {
+    $changedBin = Join-Path $Out "bin"
+    New-Item -ItemType Directory -Force $changedBin | Out-Null
+    foreach ($f in "diving.exe", "diving-app.exe") {
+        $copy = Join-Path $changedBin $f
+        Copy-Item (Join-Path $bin $f) $copy
+        $stamp = [Text.Encoding]::ASCII.GetBytes("diving-upgrade-test $version")
+        $s = [IO.File]::Open($copy, "Append")
+        $s.Write($stamp, 0, $stamp.Length)
+        $s.Close()
+    }
+    $bin = $changedBin
+}
 $name = "diving-$version-x64"
 $msi = Join-Path $Out "$name.msi"
 Invoke-Checked "wix build" {
