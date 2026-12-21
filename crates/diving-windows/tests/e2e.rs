@@ -2331,3 +2331,101 @@ fn a_resume_question_ends_without_resuming() {
     assert_eq!(stop.resumes.load(Ordering::SeqCst), 0);
     assert!(visible_own(CONFIRM_CLASS).is_empty(), "a question stayed");
 }
+
+/// A second fixture, outside any rig: its window id once it shows.
+fn spare_fixture(rig: &Rig, title: &str) -> (Child, i64) {
+    let child = Command::new(FIXTURE)
+        .args(["--title", title, "--exit-after", "120"])
+        .spawn()
+        .expect("start a second fixture");
+    let id = wait_for(Duration::from_secs(15), || {
+        rig.platform
+            .windows()
+            .ok()?
+            .into_iter()
+            .find(|w| w.title == title)
+            .map(|w| w.id)
+    })
+    .expect("the second fixture did not appear");
+    (child, id)
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_hung_app_does_not_hold_up_diving() {
+    let rig = Rig::build(config(), true, &["--hang-after", "4000"]);
+    wait_for(Duration::from_secs(10), || {
+        read_state(&rig.state).filter(|s| s["event"] == "hanging")
+    })
+    .expect("the fixture did not start hanging");
+    // Windows calls a window hung after 5 s without answering.
+    std::thread::sleep(Duration::from_millis(5500));
+
+    let t = Instant::now();
+    let out = rig.call("observe", json!({"window": rig.title}));
+    let observe = t.elapsed();
+    println!(
+        "observe of the hung app: {observe:?}, error: {}",
+        out.is_error
+    );
+    assert!(
+        observe < Duration::from_secs(25),
+        "observe took {observe:?}"
+    );
+
+    let t = Instant::now();
+    rig.ok("windows", json!({}));
+    let windows = t.elapsed();
+    let t = Instant::now();
+    rig.ok("screenshot", json!({}));
+    let shot = t.elapsed();
+    println!("then windows: {windows:?}, screenshot: {shot:?}");
+    assert!(windows < Duration::from_secs(5), "windows took {windows:?}");
+    assert!(shot < Duration::from_secs(10), "screenshot took {shot:?}");
+
+    // Another app is still read at once: the stuck UI Automation worker
+    // was left behind.
+    let title = format!("Diving Fixture {}-responsive", std::process::id());
+    let (mut other, _) = spare_fixture(&rig, &title);
+    let t = Instant::now();
+    let out = rig.ok("observe", json!({"window": title}));
+    let fresh = t.elapsed();
+    println!("observe of a responsive app after that: {fresh:?}");
+    assert!(out.text.contains("Submit"), "{}", out.text);
+    assert!(fresh < Duration::from_secs(10), "observe took {fresh:?}");
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_huge_list_is_cut_short_and_read_quickly() {
+    let rig = Rig::build(config(), true, &["--items", "3000"]);
+    let t = Instant::now();
+    let out = rig.ok(
+        "observe",
+        json!({"window": rig.title, "include_offscreen": true}),
+    );
+    let took = t.elapsed();
+    let items = out.text.matches("\"Item ").count();
+    println!(
+        "observe with 3000 list items: {took:?}, {} characters, {items} items listed",
+        out.text.len()
+    );
+    // Default max_elements is 300: far fewer than 3000 items are listed,
+    // and the answer says the outline was cut short.
+    assert!(items > 0 && items < 300, "{items} items");
+    assert!(out.text.len() < 60_000, "{} characters", out.text.len());
+    assert!(took < Duration::from_secs(15), "observe took {took:?}");
+
+    // find searches past what observe lists.
+    let t = Instant::now();
+    let out = rig.ok(
+        "find",
+        json!({"window": rig.title, "name": "Item 2999", "exact": true, "include_offscreen": true}),
+    );
+    let found = t.elapsed();
+    println!("find of the 2999th item: {found:?}");
+    assert!(out.text.contains("Item 2999"), "{}", out.text);
+    assert!(found < Duration::from_secs(15), "find took {found:?}");
+}

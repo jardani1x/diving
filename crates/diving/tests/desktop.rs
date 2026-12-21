@@ -942,3 +942,56 @@ fn loosened_settings_wait_for_the_users_ok() {
     std::fs::write(home.0.join("config.toml"), CONFIG).unwrap();
     assert_eq!(session_header(&home.0)["profile"], "observe");
 }
+
+/// CPU time used so far (user and kernel) and the working set, of `pid`.
+fn usage(pid: u32) -> (Duration, u64) {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    // SAFETY: a query handle to a child of this test, closed below.
+    unsafe {
+        let h =
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).expect("open the server");
+        let (mut c, mut e, mut k, mut u) = Default::default();
+        GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).expect("process times");
+        let mut m = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        let ok = K32GetProcessMemoryInfo(h, &mut m, m.cb).as_bool();
+        let _ = CloseHandle(h);
+        assert!(ok, "memory info");
+        // FILETIME counts 100 ns.
+        (
+            Duration::from_nanos((ticks(k) + ticks(u)) * 100),
+            m.WorkingSetSize as u64,
+        )
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "drives the real desktop"]
+async fn an_idle_server_uses_almost_no_cpu_or_memory() {
+    let d = Desk::open("idle").await;
+    // Start what a first action starts: UI Automation, the input hooks,
+    // the UI thread.
+    let name = d.ref_of(101).await;
+    d.ok("click", json!({"ref": name})).await;
+    d.ok("observe", json!({"window": d.title})).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let pid = d._server.id().expect("the server's process id");
+    let (before, _) = usage(pid);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let (after, ws) = usage(pid);
+    let cpu = after - before;
+    println!(
+        "idle diving mcp over 10 s: {cpu:?} CPU, working set {:.1} MB",
+        ws as f64 / 1_048_576.0
+    );
+    // Well above what was measured, below what anyone would notice.
+    assert!(cpu < Duration::from_millis(300), "{cpu:?} CPU while idle");
+    assert!(ws < 200 * 1_048_576, "working set {ws} bytes");
+}

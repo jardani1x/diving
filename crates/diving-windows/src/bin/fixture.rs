@@ -58,12 +58,12 @@ mod win {
         BM_GETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW,
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL,
         ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_WANTRETURN, GetDlgItem, GetMessageW,
-        GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDOK, IsDialogMessageW,
-        LoadCursorW, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SW_SHOWNOACTIVATE,
-        SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow, TranslateMessage,
-        WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WM_TIMER, WNDCLASSEXW,
-        WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+        GetWindowTextLengthW, GetWindowTextW, HMENU, IDC_ARROW, IDOK, IsDialogMessageW, KillTimer,
+        LB_ADDSTRING, LBS_NOTIFY, LoadCursorW, MSG, PostQuitMessage, RegisterClassExW, SW_SHOW,
+        SW_SHOWNOACTIVATE, SendMessageW, SetForegroundWindow, SetTimer, SetWindowTextW, ShowWindow,
+        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_SETFONT,
+        WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
     };
     use windows::core::{PCWSTR, w};
 
@@ -74,6 +74,11 @@ mod win {
     pub const ID_NOTES: i32 = 105;
     pub const ID_STATUS: i32 = 106;
     const EXIT_TIMER: usize = 1;
+    const HANG_TIMER: usize = 2;
+    /// The list box of `--items`.
+    pub const ID_ITEMS: i32 = 107;
+    /// How long `--hang-after` keeps the UI thread busy.
+    const HANG_FOR: Duration = Duration::from_secs(90);
 
     static STATE: OnceLock<Option<PathBuf>> = OnceLock::new();
     static SUBMITS: AtomicU32 = AtomicU32::new(0);
@@ -236,6 +241,10 @@ mod win {
         /// Also show an untitled tool window, like a drop-down list.
         popup: bool,
         exit_after: u32,
+        /// Stop answering (busy UI thread) this many ms after starting.
+        hang_after: Option<u32>,
+        /// Add a list box with this many items.
+        items: usize,
     }
 
     fn parse(args: &[String]) -> Opts {
@@ -245,6 +254,8 @@ mod win {
             topmost: false,
             popup: false,
             exit_after: 300,
+            hang_after: None,
+            items: 0,
         };
         let mut i = 0;
         while i < args.len() {
@@ -260,6 +271,14 @@ mod win {
                 }
                 "--exit-after" if next.is_some() => {
                     o.exit_after = next.and_then(|s| s.parse().ok()).unwrap_or(300);
+                    i += 1;
+                }
+                "--hang-after" if next.is_some() => {
+                    o.hang_after = next.and_then(|s| s.parse().ok());
+                    i += 1;
+                }
+                "--items" if next.is_some() => {
+                    o.items = next.and_then(|s| s.parse().ok()).unwrap_or(0);
                     i += 1;
                 }
                 "--topmost" => o.topmost = true,
@@ -319,6 +338,16 @@ mod win {
                     submit(hwnd);
                 }
                 // IDCANCEL (Esc) and everything else: nothing happens.
+                LRESULT(0)
+            }
+            WM_TIMER if wp.0 == HANG_TIMER => {
+                // SAFETY: our own timer.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), HANG_TIMER);
+                }
+                write_state(&json!({"event": "hanging"}));
+                // A hung app: the UI thread answers nothing for a while.
+                std::thread::sleep(HANG_FOR);
                 LRESULT(0)
             }
             WM_TIMER if wp.0 == EXIT_TIMER => {
@@ -594,6 +623,35 @@ mod win {
             let _ = SetForegroundWindow(hwnd);
             if let Ok(name) = GetDlgItem(Some(hwnd), ID_NAME) {
                 let _ = SetFocus(Some(name));
+            }
+            if o.items > 0 {
+                let Some(list) = child(
+                    hwnd,
+                    inst,
+                    Child {
+                        class: w!("LISTBOX"),
+                        text: "",
+                        style: WS_TABSTOP.0 | WS_VSCROLL.0 | LBS_NOTIFY as u32,
+                        ex: WS_EX_CLIENTEDGE,
+                        rect: (16, 350, 520, 24),
+                        id: ID_ITEMS,
+                    },
+                ) else {
+                    eprintln!("diving-fixture: could not create the list");
+                    return 1;
+                };
+                for n in 1..=o.items {
+                    let item = wide(&format!("Item {n}"));
+                    SendMessageW(
+                        list,
+                        LB_ADDSTRING,
+                        None,
+                        Some(LPARAM(item.as_ptr() as isize)),
+                    );
+                }
+            }
+            if let Some(ms) = o.hang_after {
+                SetTimer(Some(hwnd), HANG_TIMER, ms, None);
             }
             if o.popup && popup(hwnd, inst).is_none() {
                 eprintln!("diving-fixture: could not create the popup");
