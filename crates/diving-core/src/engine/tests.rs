@@ -1416,3 +1416,69 @@ fn covered_targets_are_raised_only_after_permission() {
     assert_eq!(d.window_actions[0].1, WindowAction::Focus);
     assert_eq!(d.events[0], InputEvent::MouseMove(Point::new(750, 352)));
 }
+
+#[test]
+fn record_screenshots_saves_masked_images_after_actions_only() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let mut cfg = Config::default();
+    cfg.privacy.record_screenshots = true;
+    let log = AuditLog::open(&dir, "shots", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake.clone(), safety.clone(), cfg, log);
+    // The agent's coordinate space comes from its own screenshot only.
+    let shot = engine.call("screenshot", json!({"window": "Notepad"}));
+    assert!(!shot.is_error, "{}", shot.text);
+    let before = engine.lock().last_map;
+    let out = engine.call("key", json!({"keys": "ctrl+s"}));
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(engine.lock().last_map, before);
+    // Refused: no screenshot.
+    let out = engine.call("key", json!({"keys": "win+r"}));
+    assert!(out.is_error);
+    safety.stop("test");
+    let _ = engine.call("key", json!({"keys": "ctrl+s"}));
+    let records: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let shots: Vec<(&str, Option<&str>)> = records
+        .iter()
+        .filter_map(|r| Some((r["tool"].as_str()?, r["screenshot"].as_str())))
+        .collect();
+    assert_eq!(
+        shots,
+        vec![
+            ("screenshot", None),
+            ("key", Some("session-shots/000002.png")),
+            ("key", None),
+            ("key", None),
+        ]
+    );
+    let png = std::fs::read(dir.join("session-shots/000002.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "not a PNG");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_screenshots_is_off_by_default() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "noshots", json!({})).unwrap();
+    let engine = Engine::new(fake, safety, Config::default(), log);
+    assert!(!engine.call("key", json!({"keys": "ctrl+s"})).is_error);
+    assert!(!dir.join("session-noshots").exists());
+    let log = std::fs::read_to_string(dir.join("session-noshots.jsonl")).unwrap();
+    assert!(!log.contains("\"screenshot\""), "{log}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

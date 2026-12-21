@@ -447,9 +447,16 @@ impl Engine {
             // Each step is logged on its own.
             o.remove("steps");
         }
+        let seq = self.audit.next_seq();
+        // Only actions that were let through change the screen.
+        let screenshot = (st.cfg().privacy.record_screenshots
+            && tool != "batch"
+            && matches!(cx.decision, Some("allow" | "confirmed")))
+        .then(|| self.record_screenshot(st, seq))
+        .flatten();
         self.audit.write(&Record {
             ts: audit::rfc3339(SystemTime::now()),
-            seq: self.audit.next_seq(),
+            seq,
             session: self.audit.session().to_string(),
             client: st.caller.name.clone(),
             connection: st.caller.connection,
@@ -461,9 +468,26 @@ impl Engine {
             summary: first_line(&out.text, 300),
             duration_ms: started.elapsed().as_millis() as u64,
             target: cx.target.map(Value::String),
-            screenshot: None,
+            screenshot,
         });
         out
+    }
+
+    /// `privacy.record_screenshots`: save the whole desktop, masked like any
+    /// screenshot, after an action. Never changes the coordinate space the
+    /// agent's x/y refer to, and never fails the call.
+    fn record_screenshot(&self, st: &mut State, seq: u64) -> Option<String> {
+        if !self.audit.is_enabled() || self.safety.is_stopped() {
+            return None;
+        }
+        let (_, desk) = self.desktop().ok()?;
+        let format = st.cfg().screenshot.format;
+        let kept = st.last_map.take();
+        let shot = self.capture_view(st, desk, Some(format), &[], &mut Vec::new());
+        st.last_map = kept;
+        self.audit
+            .save_image(seq, format.extension(), &shot.ok()?.data)
+            .ok()
     }
 
     fn run(

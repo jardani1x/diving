@@ -159,6 +159,21 @@ impl AuditLog {
         &self.session
     }
 
+    /// Save the image recorded after action `seq` in the session's folder
+    /// next to the log, and return its path relative to the log directory
+    /// (always with `/`). Fails when the log is disabled.
+    pub fn save_image(&self, seq: u64, ext: &str, data: &[u8]) -> io::Result<String> {
+        if !self.is_enabled() {
+            return Err(io::Error::other("the audit log is off"));
+        }
+        let folder = format!("session-{}", self.session);
+        let name = format!("{seq:06}.{ext}");
+        let dir = self.dir.join(&folder);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(&name), data)?;
+        Ok(format!("{folder}/{name}"))
+    }
+
     pub fn is_enabled(&self) -> bool {
         self.file.lock().map(|f| f.is_some()).unwrap_or(false)
     }

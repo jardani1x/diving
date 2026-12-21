@@ -93,6 +93,14 @@ text in it are shown as plain text, so a page that put markup in its title
 cannot run anything in the report. Logs are kept for `log_retention_days`
 (14). They hold typed text unless `log_typed_text = false`.
 
+With `record_screenshots = true` under `[privacy]`, Diving also saves a
+picture of the desktop after each action it let through, in a
+`session-<id>` folder next to the log; `diving logs` names each picture and
+the report links to it. The pictures are masked as screenshots for agents
+are (private apps and password fields blacked out) and are deleted with
+their session's log. The setting is off by default: every action then
+costs one more screen capture.
+
 ### Built-in agent
 
 `diving run "task"` gives a task to Diving's own agent: a model service

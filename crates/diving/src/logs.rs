@@ -212,8 +212,11 @@ pub fn line(r: &Value) -> String {
             "" | "allow" | "none" => outcome,
             d => format!("{d}, {outcome}"),
         };
+        let shot = screenshot_of(r)
+            .map(|p| format!("  (screenshot {p})"))
+            .unwrap_or_default();
         return format!(
-            "{t}  {}  {}{args}  [{}]  {}",
+            "{t}  {}  {}{args}  [{}]  {}{shot}",
             one_line_cut(&s(r, "client"), 40),
             one_line_cut(&s(r, "tool"), 30),
             one_line_cut(&verdict, 40),
@@ -369,9 +372,48 @@ tr.event td{color:#555}
 th,td{border-color:#333}.meta,td.t,tr.event td{color:#aaa}code{color:#ccc}
 tr.bad td{background:#3a2422}tr.stop td{background:#3d3019}}";
 
+/// The `file:` URL of a folder, ending in `/`, for links in a report.
+pub fn folder_url(dir: &Path) -> String {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let text = dir.to_string_lossy().replace('\\', "/");
+    let mut url = String::from("file://");
+    if !text.starts_with('/') {
+        url.push('/');
+    }
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                url.push(b as char)
+            }
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    if !url.ends_with('/') {
+        url.push('/');
+    }
+    url
+}
+
+/// A recorded screenshot's path, if it has the form Diving writes
+/// (`session-<id>/<seq>.png`): anything else in a log is not linked.
+fn screenshot_of(r: &Value) -> Option<&str> {
+    let p = r.get("screenshot")?.as_str()?;
+    let (folder, file) = p.split_once('/')?;
+    let (seq, ext) = file.split_once('.')?;
+    let id = folder.strip_prefix("session-")?;
+    let ok = !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !seq.is_empty()
+        && seq.bytes().all(|b| b.is_ascii_digit())
+        && matches!(ext, "png" | "jpg");
+    ok.then_some(p)
+}
+
 /// One session as a self-contained HTML page: no scripts, nothing loaded
-/// from anywhere (the Content-Security-Policy forbids both).
-pub fn html(id: &str, log: &Log) -> String {
+/// from anywhere (the Content-Security-Policy forbids both). `shots` is the
+/// `file:` URL of the log folder (see [`folder_url`]): recorded screenshots
+/// are links to files there, never embedded.
+pub fn html(id: &str, log: &Log, shots: &str) -> String {
     let o = log.overview();
     let header = log.header();
     let field = |k: &str| header.map(|h| s(h, k)).unwrap_or_default();
@@ -401,8 +443,16 @@ pub fn html(id: &str, log: &Log) -> String {
                 .filter(|x| !x.is_empty())
                 .map(|x| format!("<br>Why: {}", escape(&x)))
                 .unwrap_or_default();
+            let shot = screenshot_of(r)
+                .map(|p| {
+                    format!(
+                        "<br><a href=\"{}\">Screenshot after this action</a>",
+                        escape(&format!("{shots}{p}"))
+                    )
+                })
+                .unwrap_or_default();
             rows.push_str(&format!(
-                "<tr{}><td class=t>{t}</td><td>{}</td><td class=v>{}</td><td>{}</td><td>{}</td><td>{}{reasons}{args}</td></tr>\n",
+                "<tr{}><td class=t>{t}</td><td>{}</td><td class=v>{}</td><td>{}</td><td>{}</td><td>{}{reasons}{shot}{args}</td></tr>\n",
                 if bad { " class=bad" } else { "" },
                 escape(&s(r, "client")),
                 escape(&s(r, "tool")),
@@ -477,16 +527,44 @@ mod tests {
     use serde_json::json;
 
     const LOG: &str = r#"{"ts":"2026-12-16T12:00:00.000Z","type":"session","session":"20261216-120000-aaaaaa","version":"0.1.0","transport":"stdio","platform":"windows","profile":"standard","dry_run":false}
-{"ts":"2026-12-16T12:00:01.500Z","seq":1,"session":"20261216-120000-aaaaaa","client":"Claude <b>","connection":1,"tool":"window","args":{"window":"<script>alert(1)</script>"},"decision":"allow","outcome":"ok","summary":"Focused \"<script>alert(1)</script> - Notepad\"","duration_ms":4}
-{"ts":"2026-12-16T12:00:02.000Z","seq":2,"session":"20261216-120000-aaaaaa","client":"Claude <b>","connection":1,"tool":"click","args":{"ref":"e3"},"decision":"declined","reasons":["sends a message"],"outcome":"declined","summary":"The user declined","duration_ms":900}
+{"ts":"2026-12-16T12:00:01.500Z","seq":1,"session":"20261216-120000-aaaaaa","client":"Claude <b>","connection":1,"tool":"window","args":{"window":"<script>alert(1)</script>"},"decision":"allow","outcome":"ok","summary":"Focused \"<script>alert(1)</script> - Notepad\"","duration_ms":4,"screenshot":"session-20261216-120000-aaaaaa/000001.png"}
+{"ts":"2026-12-16T12:00:02.000Z","seq":2,"session":"20261216-120000-aaaaaa","client":"Claude <b>","connection":1,"tool":"click","args":{"ref":"e3"},"decision":"declined","reasons":["sends a message"],"outcome":"declined","summary":"The user declined","duration_ms":900,"screenshot":"javascript:alert(1)//x/1.png"}
 {"ts":"2026-12-16T12:00:03.000Z","type":"stop","session":"20261216-120000-aaaaaa","reason":"Esc pressed twice\u001b[2J"}
 {"ts":"2026-12-16T12:00:04.000Z","seq":3,"sess"#;
+
+    #[test]
+    fn folder_urls_are_percent_encoded() {
+        #[cfg(windows)]
+        let (plain, odd, root) = (r"C:\a b\logs", "C:\\x\\\u{e9}&#", "file:///C:/");
+        #[cfg(not(windows))]
+        let (plain, odd, root) = ("/a b/logs", "/x/\u{e9}&#", "file:///");
+        assert_eq!(folder_url(Path::new(plain)), format!("{root}a%20b/logs/"));
+        assert_eq!(folder_url(Path::new(odd)), format!("{root}x/%C3%A9%26%23/"));
+    }
+
+    #[test]
+    fn only_paths_diving_writes_count_as_screenshots() {
+        let shot = |p: &str| screenshot_of(&json!({ "screenshot": p })).is_some();
+        assert!(shot("session-20261216-120000-aaaaaa/000012.png"));
+        assert!(shot("session-x/1.jpg"));
+        for bad in [
+            "../secret/000001.png",
+            "session-x/../../a.png",
+            "session-x/000001.exe",
+            "session-/1.png",
+            "session-x/a/1.png",
+            "C:/session-x/1.png",
+            "session-x/.png",
+        ] {
+            assert!(!shot(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn titles_from_the_screen_come_out_escaped() {
         let log = Log::parse(LOG);
         assert_eq!((log.records.len(), log.bad_lines), (4, 1));
-        let page = html("20261216-120000-aaaaaa", &log);
+        let page = html("20261216-120000-aaaaaa", &log, "file:///logs/");
         assert!(!page.contains("<script>"), "{page}");
         assert!(!page.contains("<b>"));
         assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt; - Notepad"));
@@ -498,6 +576,12 @@ mod tests {
             "the declined click stands out"
         );
         assert!(page.contains("Why: sends a message"));
+        // A recorded screenshot is a link; a path Diving never writes is not.
+        assert_eq!(page.matches("<a href").count(), 1, "{page}");
+        assert!(
+            page.contains("<a href=\"file:///logs/session-20261216-120000-aaaaaa/000001.png\">")
+        );
+        assert!(!page.contains("javascript"));
         assert!(page.contains("1 line(s) of the log could not be read"));
         assert!(
             page.contains("2 tool calls, 1 failed or refused · 1 stops"),
@@ -514,7 +598,7 @@ mod tests {
                     "!DOCTYPE", "html", "/html", "head", "/head", "meta", "title", "/title",
                     "style", "/style", "body", "/body", "h1", "/h1", "div", "/div", "br", "table",
                     "/table", "thead", "/thead", "tbody", "/tbody", "tr", "/tr", "th", "/th", "td",
-                    "/td", "code", "/code"
+                    "/td", "code", "/code", "a", "/a"
                 ]
                 .contains(&tag.as_str()),
                 "unexpected tag <{tag}"

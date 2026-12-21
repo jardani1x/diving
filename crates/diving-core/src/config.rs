@@ -221,7 +221,8 @@ pub struct PrivacyConfig {
     pub mask_passwords: bool,
     /// Write typed text to the audit log (never for password fields).
     pub log_typed_text: bool,
-    /// Save a screenshot after each action next to the audit log.
+    /// Save a masked screenshot of the desktop after each action that was
+    /// let through, in `logs/session-<id>/`, linked from the report.
     pub record_screenshots: bool,
     pub log_retention_days: u32,
 }
@@ -735,7 +736,9 @@ confirm_clipboard_read = true
 mask_passwords = true
 # Keep typed text in the audit log (never text typed into password fields).
 log_typed_text = true
-# Save a screenshot after each action next to the audit log.
+# Save a screenshot of the desktop after each action that was let through,
+# masked like any screenshot, in a folder next to the audit log
+# (`diving report` links them). Off by default: it costs a capture per action.
 record_screenshots = false
 log_retention_days = 14
 

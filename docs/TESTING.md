@@ -118,3 +118,4 @@ question stays open and its status line names what it ignored.
 | 9.1 | With an agent app connected, run `diving logs --follow` and let the agent act | Each call appears as it happens; after restarting the agent app, a `--- session ... ---` line appears and the new session's calls follow |
 | 9.2 | `diving report last -o r.html`, then open `r.html` in a browser | The page shows the calls in order, declined or failed ones highlighted; the browser's console shows no blocked or loaded resources |
 | 9.3 | `diving logs --open` | Explorer opens the logs folder |
+| 9.4 | Set `record_screenshots = true` under `[privacy]`, ask an agent to type into Notepad, then `diving report last -o r.html` and open it | The typing row links to a picture of the desktop; a password field or private app in it is black; the picture is in `logs\session-<id>\` |

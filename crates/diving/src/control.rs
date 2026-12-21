@@ -372,7 +372,7 @@ pub fn report(session: Option<&str>, output: Option<&Path>) -> ExitCode {
             || PathBuf::from(format!("diving-report-{}.html", f.id)),
             Path::to_path_buf,
         );
-        std::fs::write(&out, logs::html(&f.id, &log))
+        std::fs::write(&out, logs::html(&f.id, &log, &logs::folder_url(&dir)))
             .map_err(|e| format!("cannot write {}: {e}", out.display()))?;
         Ok((out, log.overview().calls))
     });

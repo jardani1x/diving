@@ -18,7 +18,7 @@ so check it before relying on it.
 | 2. Windows platform: UIA, capture, input, hooks, stop, lease, OCR, clipboard, launch | done | 17 desktop tests, CI run 49826002314 |
 | 3. MCP server (stdio and HTTP), `diving stop` and `status` | done | CI run 49852275384: 109 core tests; 15 tests in `crates/diving` (6 unit, 5 stdio, 4 HTTP); 2 MCP desktop tests |
 | 4. Safety UI: tray, activity pill, highlight, confirmation and resume dialogs | done | CI run 50018299061 (commit 1a27bfa): 31 desktop tests, 5 MCP desktop tests, 126 core tests; summary and review fixes in PLAN.md; manual checklist `docs/TESTING.md` |
-| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | 5.1-5.5 done; **5.6 next** | 5.1: CI run 50020163868 (a68ad06); 5.2: CI run 50022675828 (f1ff32e), `diving doctor` on the runner; 5.3: setup tests on fixture files in `crates/diving/tests/cli.rs` (Linux and Windows) |
+| 5. Agent loop and providers, `doctor`, `setup`, logs and reports | done | PLAN.md Phase 5 entry: CI runs per step and the review fixes |
 | 6. MSI and ZIP, install test, documentation, final review | not started | |
 
 Start from the tip of branch `claude/nice-lovelace-8lg66y` (the commit that
@@ -436,7 +436,7 @@ registry: it differs from older releases.
 ## 5. Plan for the remaining work
 
 ```
-(Phases 0-4, 5.1-5.5 done) --> 5.6 close Phase 5 --> Phase 6
+(Phases 0-5 done) --> Phase 6
 ```
 
 - Phase 6 needs all the others.
@@ -511,62 +511,45 @@ Each step has **Do**, **Verify** and, where needed, **Done when**.
   from that one observer. Keep observers quick: the keyboard hook calls
   `stop` itself.
 
-### Phase 5: agent loop, CLI commands, setup
+### What Phase 6 builds on (Phase 5, done)
 
-Exit criterion (PLAN.md): provider tests against a local mock server; setup
-tests on fixture config files.
-
-What 5.4-5.6 build on (5.1-5.3):
 - `control.rs` is the only module that prints to stdout (the crate denies
   `clippy::print_stdout` elsewhere, because stdout carries MCP in `diving
-  mcp`): new terminal commands print there; their logic lives in a module
-  of its own (`doctor.rs`, `clients.rs`).
-- A new `diving doctor` check is one more `Check` pushed in
-  `doctor::run`; checks that need the desktop go in `doctor::windows` and
-  into the desktop test `diving_doctor_finds_this_desktop_ready`.
+  mcp`). A new `diving doctor` check is one more `Check` pushed in
+  `doctor::run`; desktop checks go in `doctor::windows` and the desktop
+  test `diving_doctor_finds_this_desktop_ready`.
 - `clients::CLIENTS` lists each app with the documentation it was checked
-  against. An app joins it only with its own documentation's words for
-  the file's place and format. `clients::apply` does the backup, the
-  atomic replace (through symbolic links) and the dry-run diff
-  (`textdiff::unified`) for any JSON or TOML file.
-- serde_json's `preserve_order` feature is on, for `setup` to keep a
-  settings file's key order: `json!` and every serialized map now keep
-  insertion order rather than sorting keys.
-- The CLI tests' `diving()` helper points `APPDATA` and `USERPROFILE` into
-  the test's own folder and removes `CODEX_HOME`: tests never read or
-  write a real app's settings. Keep new tests that way.
-- Errors must not quote settings files: they can hold API keys (TOML
-  errors give only the line and column; `clients::toml_error`).
-
-**5.4 is done** (`crates/diving/src/agent/`; HANDOFF keeps only what later
-work needs):
-- `settings.rs` resolves `[agent]` plus the flags. Key rule (a security
-  invariant, keep it): `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` go only to their
-  provider's own address; a key saved with `diving config set-key` (target
-  `Diving/<host[:port]>`) only to that host; any other address only gets the
-  variable `api_key_env` names. `http.rs` never follows redirects (reqwest
-  would carry `x-api-key` along).
+  against; an app joins only with its own documentation's words for the
+  file's place and format. serde_json's `preserve_order` is on (setup keeps
+  a file's key order).
+- The CLI tests' `diving()` helper points `APPDATA`, `USERPROFILE` and the
+  logs into the test's own folder: tests never touch a real app's settings.
+- Errors never quote settings files (they can hold API keys).
+- Key rule (security invariant, `agent/settings.rs`):
+  `ANTHROPIC_API_KEY`/`OPENAI_API_KEY` go only to their provider's own
+  address; a key saved with `diving config set-key` (Credential Manager
+  target `Diving/<host[:port]>`) only to that host; any other address only
+  gets the variable `api_key_env` names. `agent/http.rs` never follows
+  redirects (reqwest would carry `x-api-key` along). `diving doctor`'s
+  `agent` row names where the key comes from, never the key.
 - Anthropic requests follow `anthropic-version: 2026-10-21` (claude-api
   skill, cached 2026-11-03): no sampling or `thinking` fields, no forced
   `tool_choice`, the history append-only with the model's turns echoed
   verbatim (test `anthropic_round_trip_keeps_the_history_exact`).
+- `privacy.record_screenshots` saves `logs/session-<id>/<seq>.png|jpg`
+  after each action that was let through (`Engine::record_screenshot`);
+  `audit::prune` deletes the folder with its log; the report links only
+  paths of that form (`logs::screenshot_of`).
 - Follow-ups not done: `ANTHROPIC_AUTH_TOKEN` / `ant auth` profiles as
-  credentials; an `agent` row in `diving doctor` (key found, service
-  reachable); multi-turn interactive runs; Azure OpenAI's `api-key` header;
-  streaming (the Anthropic SDKs estimate a non-streaming request at
-  `max_tokens` * 3600 / 128000 s, which passes the 600 s timeout above about
-  21000 tokens; the default is 16000).
-
-**5.5 is done** (`crates/diving/src/logs.rs`): `diving logs` (list, show,
-`--follow`, which moves on to newer sessions when none is named, `--open`)
-and `diving report` (HTML escaped through `logs::escape`, CSP
-`default-src 'none'`, tested with `<script>` titles). Gap found on the way:
-`privacy.record_screenshots` is a documented setting that nothing reads
-(`Record.screenshot` is always None). Either implement it (save a PNG next
-to the log after each action, link it from the report) or take the setting
-out, in 5.6 or Phase 6.
-
-**5.6 Close the phase** (§3.9).
+  credentials; multi-turn interactive runs; Azure OpenAI's `api-key`
+  header; streaming (the SDKs estimate a non-streaming request at
+  `max_tokens` * 3600 / 128000 s, which passes the 600 s timeout above
+  about 21000 tokens; the default is 16000); server-side tool-result
+  clearing for long runs (beta `context-management-2025-06-27`, edit type
+  `clear_tool_uses_20250919`; the skill gives no exact field shapes, so
+  check the live documentation before sending it: a wrong field is a 400
+  on every request). Until then a long run ends at the 30 MiB request
+  guard with a message.
 
 ### Phase 6: packaging, documentation, final verification
 
@@ -682,12 +665,6 @@ add that phase's paragraph.
 >    (at least three concrete weaknesses found and fixed), and report what
 >    you built, how it was verified, what is unverified, and the strongest
 >    remaining risk.
-
-**Phase 5**
-
-> Before writing the Anthropic provider, read the current Anthropic API
-> documentation (in Claude Code: the `claude-api` skill). Model names and
-> provider endpoints are settings, not constants.
 
 **Phase 6**
 

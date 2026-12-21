@@ -574,16 +574,16 @@ fn task_text(words: &[String]) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn saved_key(target: &str) -> Result<Option<String>, String> {
+pub(crate) fn saved_key(target: &str) -> Result<Option<String>, String> {
     diving_windows::secret::read(target)
 }
 
 #[cfg(not(windows))]
-fn saved_key(_target: &str) -> Result<Option<String>, String> {
+pub(crate) fn saved_key(_target: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-fn env_var(name: &str) -> Option<String> {
+pub(crate) fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 

@@ -894,3 +894,41 @@ fn logs_follow_moves_on_to_a_new_session() {
     );
     assert!(got[1].contains("second_event"), "{got:?}");
 }
+
+#[test]
+fn recorded_screenshots_are_saved_listed_and_linked() {
+    let home = Home::new("cli-shots");
+    let cfg = home.0.join("shots.toml");
+    fs::write(&cfg, "[privacy]\nrecord_screenshots = true\n").unwrap();
+    let cfg = cfg.to_str().unwrap();
+    let o = diving(
+        &home.0,
+        &["call", "--fake", "--config", cfg, "key", "keys=ctrl+s"],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let logs = home.0.join("logs");
+    let folder = fs::read_dir(&logs)
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().is_dir())
+        .expect("a screenshot folder")
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+    let png = logs.join(&folder).join("000001.png");
+    assert!(fs::read(&png).unwrap().starts_with(b"\x89PNG"));
+
+    let o = diving(&home.0, &["logs", "last"]);
+    assert!(
+        out(&o).contains(&format!("(screenshot {folder}/000001.png)")),
+        "{}",
+        out(&o)
+    );
+    let page = home.0.join("r.html");
+    let o = diving(&home.0, &["report", "-o", page.to_str().unwrap()]);
+    assert!(o.status.success(), "{o:?}");
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(html.contains("Screenshot after this action"), "{html}");
+    assert!(html.contains(&format!("{folder}/000001.png\">")), "{html}");
+    assert!(html.contains("href=\"file:///"), "{html}");
+}

@@ -258,21 +258,44 @@ on it.
   confirmation timeouts of 1 to 4 s were accepted, though nobody can
   answer before the question arms (now 5 s at least); the pill's Resume
   offer was cut from 8 s to 2.5 s when the stopped action ended.*
-- [ ] **Phase 5: agent loop, CLI, setup.** `diving run` with OpenAI-compatible
+- [x] **Phase 5: agent loop, CLI, setup.** `diving run` with OpenAI-compatible
   (OpenAI, OpenRouter, Ollama, LM Studio, vLLM, Gemini) and Anthropic
   providers; `doctor`, `setup` (backed-up, idempotent client config),
   `logs`/`report`, CLI one-shots. Exit: provider tests against a local mock
   server; setup tests on fixture config files.
-  *Progress: 5.1 CLI one-shots (CI run 50020163868), 5.2 `diving doctor`
-  (CI run 50022675828: the doctor on the runner's desktop, and a fix found
-  by it: `diving stop` claimed a stop that ended with the command when no
-  Diving process ran), 5.3 `diving setup` (Claude Desktop, Codex CLI,
-  Gemini CLI by file; Claude Code by its command; LM Studio and other
-  mcp.json files by snippet or `--file`, CI run 50025989973), 5.4 `diving
-  run` with Anthropic and OpenAI-compatible providers and `diving config
-  set-key` (tests against local mock servers, CI run for 6e5a751 green),
-  5.5 `diving logs` and `diving report` done. Cursor, VS Code and
-  Windsurf wait for their documentation (HANDOFF §8).*
+  *Result (CI runs 50020163868 for 5.1, 50022675828 for 5.2, 50025989973
+  for 5.3, 50212673716 for 5.4, 50213987554 for 5.5, PHASE5_CLOSE_RUN for
+  the closing commit): `diving call`, `diving tools` and `diving config` drive
+  the tools from a terminal; `diving doctor` checks the settings, the audit
+  log folder, the stop keys, the agent apps, the built-in agent and the
+  desktop, and ran on the runner's desktop; `diving setup` writes Claude
+  Desktop, Codex CLI and Gemini CLI settings with a backup and no change
+  when run twice (fixture files), registers with Claude Code by its own
+  command and prints snippets for the rest. `diving run` drives the tools
+  with Anthropic's Messages API or any Chat Completions service: tested
+  against local mock servers for both request shapes (byte-identical
+  history so caching works, thinking echoed verbatim, images), retries by
+  the SDKs' rules (429 retried, a spending cap not), a stop or Ctrl+C
+  ending a run within 3 s, max steps, refusals, truncation and the 30 MiB
+  request guard. Keys come from the environment or Windows Credential
+  Manager (`diving config set-key`) and never appear in output or logs.
+  `diving logs` lists, shows and follows sessions; `diving report` writes a
+  page with no scripts that escapes everything from the screen. Not
+  verified here: a run against the real Anthropic or OpenAI services (no
+  key on CI), and the manual checklist sections 8 and 9 of
+  `docs/TESTING.md`. Review fixes: an HTTP redirect could have carried the
+  API key to another host (redirects are not followed now); a failed
+  connection printed its whole error chain (now the innermost cause, with a
+  hint); `diving logs --follow` stayed on a finished session (it moves on
+  to the newer one); `privacy.record_screenshots` was documented but read
+  by nothing (now a masked picture of the desktop after each action that
+  was let through, named by `diving logs`, linked from the report, which
+  links only paths of the form Diving writes and never changes the
+  coordinates the agent's x/y refer to); `diving doctor` said nothing about
+  the built-in agent (now an `agent` row: model, address and where the key
+  comes from, never the key, without contacting the service); the docs
+  named an unverified Ollama model and overstated how long a stop lasts
+  after a run.*
 - [ ] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
   uninstall checked on the runner; README, architecture, security, tools,
   configuration, development docs. Exit: CI installs the MSI, runs

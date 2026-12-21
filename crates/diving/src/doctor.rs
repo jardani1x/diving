@@ -9,12 +9,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use diving_core::config::{Config, Paths};
+use diving_core::config::{AgentConfig, Config, Paths};
 use diving_core::geometry::Rect;
 use diving_core::platform::{DesktopState, Platform};
 use diving_core::safety::SafetyState;
 use serde_json::{Value, json};
 
+use crate::agent::settings::{Service, Settings, find_key};
 use crate::clients;
 use crate::setup::ServeOpts;
 
@@ -104,6 +105,11 @@ pub fn run(opts: &ServeOpts) -> Vec<Check> {
     audit_log(&paths.logs_dir(), &mut out);
     stop_keys(&config, &mut out);
     agent_apps(&clients::Env::current(), &mut out);
+    out.push(agent(
+        &config.agent,
+        &crate::agent::env_var,
+        &crate::agent::saved_key,
+    ));
     let safety = Arc::new(SafetyState::new());
     if opts.fake {
         let fake = diving_core::fake::FakePlatform::demo(safety);
@@ -190,6 +196,49 @@ fn audit_log(dir: &Path, out: &mut Vec<Check>) {
             "Diving does not act without its audit log. Make sure your account can write to that folder, or set the DIVING_HOME environment variable to a folder it can write to.",
         ),
     });
+}
+
+/// Whether `diving run` (the built-in agent) has what it needs: its
+/// settings and a key. Reads the key's source only, never shows the key,
+/// and contacts nothing. Agents that connect over MCP do not need any of it,
+/// so a missing key is a note.
+fn agent(
+    agent: &AgentConfig,
+    env: &dyn Fn(&str) -> Option<String>,
+    saved: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> Check {
+    const NAME: &str = "agent";
+    let fix = "Correct [agent] in the settings (`diving config edit`). Only `diving run` uses it: agents that connect over MCP bring their own model.";
+    let service = match agent.validate().and_then(|()| Service::of(agent)) {
+        Ok(s) => s,
+        Err(e) => return Check::warn(NAME, e, fix),
+    };
+    if agent.api_key_env.is_none()
+        && let Err(e) = find_key(&service, None, env, saved)
+    {
+        return Check::note(NAME, format!("{e} (only `diving run` needs one)"));
+    }
+    let s = match Settings::resolve(agent, env, saved) {
+        Ok(s) => s,
+        Err(e) => return Check::warn(NAME, e, fix),
+    };
+    let key = s.key.as_ref().map_or_else(
+        || "no key (none is sent)".to_string(),
+        |k| format!("key from {}", k.source),
+    );
+    let found = format!(
+        "`diving run` uses {} at {}, {key}",
+        s.model,
+        s.service.host()
+    );
+    if !s.service.is_encrypted() && !s.service.is_loopback() {
+        return Check::warn(
+            NAME,
+            format!("{found}; requests are not encrypted (http://)"),
+            "Use an https:// address in agent.base_url, unless the network to that computer is trusted.",
+        );
+    }
+    Check::ok(NAME, found)
 }
 
 /// Which agent apps start Diving, by their settings files. Claude Code and
@@ -530,5 +579,86 @@ fn windows(
                 "Delete the file: `diving serve` makes a new one that only your account can read.",
             ),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent_config(toml: &str) -> AgentConfig {
+        Config::from_toml(&format!("[agent]\n{toml}"), Path::new("t.toml"))
+            .unwrap()
+            .agent
+    }
+
+    fn check(toml: &str, env: &[(&str, &str)], saved: Option<&str>) -> Check {
+        let env = |k: &str| {
+            env.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        };
+        let saved = |_: &str| Ok(saved.map(str::to_string));
+        agent(&agent_config(toml), &env, &saved)
+    }
+
+    #[test]
+    fn the_agent_row_names_the_key_source_never_the_key() {
+        let c = check("", &[("ANTHROPIC_API_KEY", "sk-ant-secret-1")], None);
+        assert_eq!(c.status, Status::Ok, "{}", c.found);
+        assert!(c.found.contains("claude-opus-5-5"), "{}", c.found);
+        assert!(c.found.contains("api.anthropic.com"), "{}", c.found);
+        assert!(
+            c.found.contains("key from ANTHROPIC_API_KEY"),
+            "{}",
+            c.found
+        );
+        let c = check("", &[], Some("sk-ant-secret-2"));
+        assert_eq!(c.status, Status::Ok, "{}", c.found);
+        assert!(c.found.contains("the key saved for"), "{}", c.found);
+        for c in [
+            &c,
+            &check("", &[("ANTHROPIC_API_KEY", "sk-ant-secret-1")], None),
+        ] {
+            assert!(!c.found.contains("secret"), "{}", c.found);
+        }
+    }
+
+    #[test]
+    fn a_missing_key_is_only_a_note() {
+        let c = check("", &[], None);
+        assert_eq!(c.status, Status::Note, "{}", c.found);
+        assert!(c.found.contains("no API key"), "{}", c.found);
+        assert!(
+            c.found.contains("only `diving run` needs one"),
+            "{}",
+            c.found
+        );
+    }
+
+    #[test]
+    fn broken_agent_settings_warn() {
+        // OpenAI-style services need a model.
+        let c = check("provider = \"openai\"", &[("OPENAI_API_KEY", "k")], None);
+        assert_eq!(c.status, Status::Warn, "{}", c.found);
+        assert!(c.fix.as_deref().unwrap().contains("diving config edit"));
+        // A variable named in the settings must be set.
+        let c = check("api_key_env = \"MY_KEY\"", &[], None);
+        assert_eq!(c.status, Status::Warn, "{}", c.found);
+        assert!(c.found.contains("MY_KEY"), "{}", c.found);
+    }
+
+    #[test]
+    fn local_and_unencrypted_servers() {
+        let local =
+            "provider = \"openai\"\nmodel = \"m\"\nbase_url = \"http://localhost:11434/v1\"";
+        let c = check(local, &[], None);
+        assert_eq!(c.status, Status::Ok, "{}", c.found);
+        assert!(c.found.contains("no key"), "{}", c.found);
+        let remote =
+            "provider = \"openai\"\nmodel = \"m\"\nbase_url = \"http://gpu.example.com/v1\"";
+        let c = check(remote, &[], None);
+        assert_eq!(c.status, Status::Warn, "{}", c.found);
+        assert!(c.found.contains("not encrypted"), "{}", c.found);
     }
 }
