@@ -1,9 +1,10 @@
 # Install the MSI built in dist\, check the installed copy, and uninstall
 # it again, even when a check fails. Leaves install.log and uninstall.log
 # in dist\. Run from the repository root: pwsh packaging\install-test.ps1
-# -Next names a folder with a newer MSI: it is installed over the first
-# while diving-app runs, and then uninstalled.
-param([string]$Dist = "dist", [string]$Next = "")
+# -Same names a folder with the same version built again (a new product
+# code), installed over the first; -Next a folder with a newer MSI,
+# installed over that while diving-app runs. The last one is uninstalled.
+param([string]$Dist = "dist", [string]$Same = "", [string]$Next = "")
 
 $ErrorActionPreference = "Stop"
 $msi = (Get-ChildItem (Join-Path $Dist "*.msi") | Select-Object -First 1).FullName
@@ -43,6 +44,20 @@ try {
     python packaging\mcp_smoke.py $exe
     Check ($LASTEXITCODE -eq 0) "an MCP session with the installed copy works"
 
+    function Installed {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        @($installer.RelatedProducts("{FC7DF11F-8469-4137-9366-B44EA61EE3DA}")) | ForEach-Object {
+            $installer.ProductInfo($_, "VersionString")
+        }
+    }
+    if ($Same) {
+        $again = (Get-ChildItem (Join-Path $Same "*.msi") | Select-Object -First 1).FullName
+        $code = Msiexec @("/i", "`"$again`"", "/qn", "/l*v", "`"$Dist\same.log`"")
+        Check ($code -eq 0) "the same version built again installs over the first (got $code)"
+        $v = @(Installed)
+        Check ($v.Count -eq 1) "it replaced the first: one Diving is installed (found $($v -join ', '))"
+        $msi = $again
+    }
     if ($Next) {
         $newer = (Get-ChildItem (Join-Path $Next "*.msi") | Select-Object -First 1).FullName
         $nextVersion = [regex]::Match($newer, "diving-(.+)-x64\.msi$").Groups[1].Value

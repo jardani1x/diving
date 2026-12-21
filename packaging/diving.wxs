@@ -18,7 +18,11 @@
       Compressed="yes"
       InstallerVersion="500">
     <SummaryInformation Description="Diving: let AI agents see and operate the Windows desktop, safely" />
-    <MajorUpgrade DowngradeErrorMessage="A newer version of Diving is already installed." />
+    <!-- Same version too: a rebuilt MSI of the same version would otherwise
+         install beside the first, leaving two "Diving" in Installed apps. -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of Diving is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/jardani1x/diving" />

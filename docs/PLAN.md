@@ -322,6 +322,21 @@ on it.
   it now uses the guarded value; (4) invariant 4 (no input while the stop
   hooks are down) had no test: `no_input_is_sent_while_the_stop_keys_are_not_armed`,
   mutation-checked.*
+  *6.7 round 2, reliability and performance, measured on the CI runner
+  (job 156969732063, commit 52c420f): (1) nothing tested an app that
+  stops answering: with the fixture's UI thread blocked
+  (`--hang-after`), `observe` of it ends in 4.0 s with a timeout error,
+  then `windows` takes 2 ms, a screenshot 2.1 s, and `observe` of another
+  app 42 ms (`a_hung_app_does_not_hold_up_diving`); (2) each call to an
+  app that never answers could strand one more UI Automation thread
+  (8 MB stack reserved): now at most 4 (`workers_stuck_in_hung_apps_are_capped`);
+  (3) huge trees were untested: a 3000-item list is observed in 0.95 s
+  as 287 items in 14.6k characters, and `find` reaches item 2999 in
+  0.79 s (`a_huge_list_is_cut_short_and_read_quickly`); (4) idle cost was
+  unmeasured: an idle `diving mcp`, after its first action started UI
+  Automation, the hooks and the UI thread, used no measurable CPU over
+  10 s (below the 15.6 ms resolution of process times) with a 27.3 MB
+  working set (`an_idle_server_uses_almost_no_cpu_or_memory`).*
 
 Each phase ends with a self-review pass (at least three concrete weaknesses
 found and fixed) before the next starts.

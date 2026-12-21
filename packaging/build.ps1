@@ -2,9 +2,10 @@
 # Needs the WiX Toolset 5 command-line tool:
 #   dotnet tool install --global wix --version 5.0.2
 # Run from the repository root: pwsh packaging\build.ps1
-# -Version builds the MSI with another version, or with "next" the next
-# patch version (to test upgrades); -MsiOnly skips the ZIP.
-param([string]$Out = "dist", [string]$Version = "", [switch]$MsiOnly)
+# -SetVersion builds the MSI with another version, or with "next" the next
+# patch version (to test upgrades); -MsiOnly skips the ZIP. (PowerShell
+# names ignore case: the parameter must not be called $Version.)
+param([string]$Out = "dist", [string]$SetVersion = "", [switch]$MsiOnly)
 
 $ErrorActionPreference = "Stop"
 function Invoke-Checked([string]$what, [scriptblock]$command) {
@@ -15,11 +16,11 @@ function Invoke-Checked([string]$what, [scriptblock]$command) {
 $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
 $version = ($meta.packages | Where-Object name -eq "diving").version
 if (-not $version) { throw "cannot read Diving's version from cargo metadata" }
-if ($Version -eq "next") {
+if ($SetVersion -eq "next") {
     $parts = $version.Split("-")[0].Split(".")
     $version = "{0}.{1}.{2}" -f $parts[0], $parts[1], ([int]$parts[2] + 1)
-} elseif ($Version) {
-    $version = $Version
+} elseif ($SetVersion) {
+    $version = $SetVersion
 }
 
 Invoke-Checked "cargo build" { cargo build --release --locked -p diving -p diving-app }
