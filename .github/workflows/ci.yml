@@ -63,3 +63,34 @@ jobs:
           cargo test -p diving --test desktop --locked -- --ignored --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p diving-app --test app --locked -- --ignored --test-threads=1 --nocapture
+
+  package:
+    name: Package (MSI, ZIP, install test)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the WiX Toolset 5 (MS-RL)
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Build the MSI and ZIP
+        shell: pwsh
+        run: pwsh packaging\build.ps1
+      - name: Install, check and uninstall the MSI
+        shell: pwsh
+        run: pwsh packaging\install-test.ps1
+      - name: Upload the MSI and ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: diving-windows-x64
+          path: |
+            dist/*.msi
+            dist/*.zip
+          if-no-files-found: error
+      - name: Upload the installer logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-logs
+          path: dist/*.log
+          if-no-files-found: ignore

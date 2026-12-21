@@ -1,0 +1,58 @@
+# Install the MSI built in dist\, check the installed copy, and uninstall
+# it again, even when a check fails. Leaves install.log and uninstall.log
+# in dist\. Run from the repository root: pwsh packaging\install-test.ps1
+param([string]$Dist = "dist")
+
+$ErrorActionPreference = "Stop"
+$msi = (Get-ChildItem (Join-Path $Dist "*.msi") | Select-Object -First 1).FullName
+if (-not $msi) { throw "no MSI in $Dist" }
+$dir = Join-Path $env:LOCALAPPDATA "Programs\Diving"
+$exe = Join-Path $dir "diving.exe"
+$shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Diving.lnk"
+$run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+
+function Msiexec([string[]]$arguments) {
+    $p = Start-Process msiexec.exe -ArgumentList $arguments -Wait -PassThru
+    return $p.ExitCode
+}
+function UserPath { [Environment]::GetEnvironmentVariable("Path", "User") }
+function Check([bool]$ok, [string]$what) {
+    if (-not $ok) { throw "check failed: $what" }
+    "ok: $what"
+}
+
+if (Test-Path $dir) { throw "$dir exists before the install: the runner is not clean" }
+$failure = $null
+try {
+    $code = Msiexec @("/i", "`"$msi`"", "/qn", "/l*v", "`"$Dist\install.log`"")
+    Check ($code -eq 0) "msiexec /i exits 0 (got $code)"
+    foreach ($f in "diving.exe", "diving-app.exe", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md") {
+        Check (Test-Path (Join-Path $dir $f)) "$f is installed"
+    }
+    Check ((UserPath) -split ";" -contains $dir.TrimEnd("\") -or (UserPath) -split ";" -contains "$dir\") "the install folder is on the user's PATH"
+    $entry = (Get-ItemProperty $run -Name Diving -ErrorAction SilentlyContinue).Diving
+    Check ($entry -like "*diving-app.exe*--at-login") "diving-app starts at sign-in ($entry)"
+    Check (Test-Path $shortcut) "the Start menu shortcut exists"
+
+    $version = & $exe --version
+    Check ($LASTEXITCODE -eq 0 -and $version -like "diving *") "diving --version ($version)"
+    & $exe doctor
+    Check ($LASTEXITCODE -eq 0) "diving doctor passes from the installed copy"
+    python packaging\mcp_smoke.py $exe
+    Check ($LASTEXITCODE -eq 0) "an MCP session with the installed copy works"
+}
+catch {
+    $failure = $_
+}
+finally {
+    $code = Msiexec @("/x", "`"$msi`"", "/qn", "/l*v", "`"$Dist\uninstall.log`"")
+    "msiexec /x exit code: $code"
+}
+if ($failure) { throw $failure }
+
+Check ($code -eq 0) "msiexec /x exits 0 (got $code)"
+Check (-not (Test-Path $exe)) "the programs are gone"
+Check (-not (Test-Path $dir)) "the install folder is gone"
+Check (-not ((UserPath) -split ";" | Where-Object { $_ -like "*\Programs\Diving*" })) "the PATH entry is gone"
+Check ($null -eq (Get-ItemProperty $run -Name Diving -ErrorAction SilentlyContinue)) "the sign-in entry is gone"
+Check (-not (Test-Path $shortcut)) "the Start menu shortcut is gone"
