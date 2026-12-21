@@ -39,6 +39,16 @@ try {
 
     $version = & $exe --version
     Check ($LASTEXITCODE -eq 0 -and $version -like "diving *") "diving --version ($version)"
+    # Version information and the manifest are one resource (build.rs).
+    $cargoVersion = ($version -split " ")[1]
+    foreach ($f in "diving.exe", "diving-app.exe") {
+        $path = Join-Path $dir $f
+        $info = (Get-Item $path).VersionInfo
+        Check ($info.ProductVersion -eq $cargoVersion -and $info.FileVersion -eq $cargoVersion) "$f has version $cargoVersion (file $($info.FileVersion), product $($info.ProductVersion))"
+        Check ($info.ProductName -eq "Diving") "$f names the product Diving (got $($info.ProductName))"
+        $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($path))
+        Check ($text.Contains("Microsoft.Windows.Common-Controls") -and $text.Contains("permonitorv2") -and $text.Contains("asInvoker")) "$f carries its manifest"
+    }
     & $exe doctor
     Check ($LASTEXITCODE -eq 0) "diving doctor passes from the installed copy"
     python packaging\mcp_smoke.py $exe
