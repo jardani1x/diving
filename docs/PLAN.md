@@ -264,7 +264,7 @@ on it.
   `logs`/`report`, CLI one-shots. Exit: provider tests against a local mock
   server; setup tests on fixture config files.
   *Result (CI runs 50020163868 for 5.1, 50022675828 for 5.2, 50025989973
-  for 5.3, 50212673716 for 5.4, 50213987554 for 5.5, PHASE5_CLOSE_RUN for
+  for 5.3, 50212673716 for 5.4, 50213987554 for 5.5, 50834391722 for
   the closing commit): `diving call`, `diving tools` and `diving config` drive
   the tools from a terminal; `diving doctor` checks the settings, the audit
   log folder, the stop keys, the agent apps, the built-in agent and the
