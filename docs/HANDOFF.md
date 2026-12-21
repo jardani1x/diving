@@ -575,6 +575,11 @@ information and the manifest in both programs, one resource file from
 objects the GNU linker kept only one, and the manifest was lost), checked
 on the installed files by `install-test.ps1` (CI run 50863474274, commit
 c5e5a87).
+Hooks that Windows removes (a hook that once answers too slowly on a slow
+machine) are put back before more input:
+`platform::tests::hooks_removed_by_windows_are_put_back_before_more_input`
+reproduces the state Windows leaves (thread running, hooks gone) with a
+test-only message, since a real time-out cannot be timed reliably.
 
 ### Follow-ups (not started)
 
@@ -582,11 +587,7 @@ c5e5a87).
    (documented in README). Sign only with a certificate the owner provides.
 2. **Server-side tool-result clearing** for long `diving run` sessions (see
    the Phase 5 notes above): check the live documentation for the fields.
-3. **Hook time limits on a slow machine** were not simulated. Windows
-   removes a low-level hook that once answers too slowly; the liveness
-   check before input re-arms it (`check_hooks`). A test would need a way
-   to delay the hook callback on purpose.
-4. **`diving setup` entries** for VS Code and Windsurf (§8).
+3. **`diving setup` entries** for VS Code and Windsurf (§8).
 
 ## 7. Definition of done for the whole project
 

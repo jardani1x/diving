@@ -42,6 +42,7 @@ real interactive desktop. On your PC they move the mouse and type, so
 leave the PC alone while they run.
 
 ```
+cargo test -p diving-windows --lib -- --ignored --test-threads=1        # hooks put back after Windows removes them
 cargo test -p diving-windows --test e2e -- --ignored --test-threads=1      # backends, against diving-fixture.exe
 cargo test -p diving --test desktop -- --ignored --test-threads=1          # diving mcp on the real desktop
 cargo test -p diving-app --test app -- --ignored --test-threads=1          # the tray app

@@ -529,3 +529,55 @@ pub(crate) fn stop_keys(double_escape: bool, hotkey: Option<&Combo>) -> String {
         (false, None) => String::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Windows removes a low-level hook without notice when it once answers
+    /// too slowly (a slow or overloaded machine), and the hook thread goes
+    /// on running. Waiting for that would make the test slow and flaky, so
+    /// the hook thread is told to unhook instead: the state afterwards is
+    /// the same. Before more input goes out, `check_hooks` must notice and
+    /// put the hooks back.
+    #[test]
+    #[ignore = "drives the real desktop; run on the CI runner"]
+    fn hooks_removed_by_windows_are_put_back_before_more_input() {
+        let safety = Arc::new(SafetyState::new());
+        let p = WindowsPlatform::new(safety.clone(), &Config::default())
+            .expect("create the Windows platform");
+        let wait = Duration::from_secs(3);
+        p.hook_check(wait)
+            .expect("the hooks see Diving's input at first");
+
+        lock(&p.armed)
+            .as_ref()
+            .expect("armed")
+            .hooks
+            .unhook_like_windows();
+        let silent = p.hook_check(Duration::from_millis(500));
+        assert!(
+            silent.is_err(),
+            "the hooks are gone but the thread runs: {silent:?}"
+        );
+        assert!(
+            lock(&p.armed)
+                .as_ref()
+                .is_some_and(|a| a.hooks.is_running())
+        );
+
+        // As before each action: check, then send. A pointer move to where
+        // the pointer already is changes nothing on the desktop.
+        let start = Instant::now();
+        for _ in 0..(LIVENESS_EVENTS * 3) {
+            p.check_hooks().expect("check_hooks");
+            let at = input::cursor_pos().expect("cursor position");
+            p.input.send(&InputEvent::MouseMove(at)).expect("send");
+            std::thread::sleep(LIVENESS_TIME / 10);
+        }
+        assert!(start.elapsed() > LIVENESS_TIME);
+        p.hook_check(wait)
+            .expect("the hooks were put back and see Diving's input again");
+        assert!(safety.hooks_alive());
+    }
+}
