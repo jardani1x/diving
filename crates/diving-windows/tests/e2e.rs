@@ -21,7 +21,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const FIXTURE: &str = env!("CARGO_BIN_EXE_diving-fixture");
@@ -1090,9 +1090,10 @@ fn the_ui_thread_starts_and_stops_without_leaks() {
     let settings = Settings {
         pill: true,
         outline: true,
+        tray: None,
     };
     let cycle = |n: usize| {
-        let ui = Ui::start(safety.clone(), settings).expect("start the UI thread");
+        let ui = Ui::start(safety.clone(), settings.clone()).expect("start the UI thread");
         ui.show(&acting(Some(Rect::new(200 + n as i32, 300, 80, 30))));
         assert!(ui.pill().is_some(), "the pill shows");
         ui.show(&diving_core::platform::Activity::Idle);
@@ -1178,11 +1179,11 @@ fn the_pill_names_the_agent_and_stays_out_of_screenshots() {
 }
 
 /// 4.5: a real click on the pill's Stop button stops every agent, and the
-/// pill says so.
+/// pill says so; its button then offers to resume (4.8), which only asks.
 #[test]
 #[ignore = "drives the real desktop; run on the CI runner"]
 fn the_pill_stop_button_stops_agents() {
-    use diving_windows::ui::{PILL_CLASS, STOPPED_TEXT};
+    use diving_windows::ui::{PILL_CLASS, RESUME_TEXT, STOP_TEXT, STOPPED_TEXT};
     let rig = Rig::with(overlay_config());
     rig.platform.show_activity(&acting(None));
     let pill = own_windows(&rig.platform, PILL_CLASS);
@@ -1204,12 +1205,50 @@ fn the_pill_stop_button_stops_agents() {
         (label.text == STOPPED_TEXT).then_some(label)
     });
     assert!(said.is_some(), "{:?}", child(pill, "Static").text);
-    assert!(
-        !child(pill, "Button").enabled,
-        "Stop is spent until resumed"
+    let button = child(pill, "Button");
+    assert_eq!(
+        button.text, RESUME_TEXT,
+        "the spent Stop offers the way back"
     );
+    assert!(button.enabled);
     let msg = rig.err("observe", json!({}));
     assert!(msg.contains("stopped"), "{msg}");
+    // The action the stop cut short ends (Idle), but the pill keeps
+    // offering Resume for longer than its usual linger (2.5 s).
+    rig.platform
+        .show_activity(&diving_core::platform::Activity::Idle);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        own_windows(&rig.platform, PILL_CLASS).len(),
+        1,
+        "the pill went with the action"
+    );
+
+    // 4.8: the pill's Resume only asks. The question takes the pill's
+    // place, and a program's click on its Resume button is ignored.
+    click_untagged(button.rect.center());
+    let q = Asking::opened(RESUME_TITLE);
+    assert!(
+        own_windows(&rig.platform, PILL_CLASS).is_empty(),
+        "the pill stayed"
+    );
+    q.arm(ID_RESUME, ID_STAY);
+    let r = window_rect(q.item(ID_RESUME));
+    click_untagged(Point::new(r.x + r.w / 2, r.y + r.h / 2));
+    q.shows(NotTheUser::Injected, "a SendInput click on Resume");
+    drop(q); // closing the question: agents stay stopped
+    let gone = wait_for(Duration::from_secs(3), || {
+        visible_own(CONFIRM_CLASS).is_empty().then_some(())
+    });
+    assert!(gone.is_some(), "the question stayed");
+    assert!(rig.safety.is_stopped(), "agents were resumed");
+
+    // Once the user has resumed them, the next action brings Stop back.
+    rig.safety.resume();
+    rig.platform.show_activity(&acting(None));
+    let button = child(pill, "Button");
+    assert_eq!(button.text, STOP_TEXT);
+    assert!(button.enabled);
 }
 
 /// 4.5: the pill never hides a target from the policy or catches an
@@ -1285,4 +1324,1108 @@ fn the_outline_surrounds_the_target_and_lets_clicks_through() {
         during == before || during == after,
         "the outline appears in captures"
     );
+}
+
+// ------------------------------------------------------------------ tray
+
+fn tray_settings(name: &str) -> diving_windows::ui::Settings {
+    let dir = std::env::temp_dir().join(format!("diving-e2e-tray-{}-{name}", std::process::id()));
+    diving_windows::ui::Settings {
+        pill: false,
+        outline: false,
+        tray: Some(diving_windows::tray::TrayInfo {
+            logs_dir: dir.join("logs"),
+            config_file: dir.join("config.toml"),
+            stop_keys: "press Esc twice".into(),
+            // As in an agent's own process (diving-app's tray, with Quit,
+            // is tested in crates/diving-app/tests/app.rs).
+            doctor: None,
+            quit: false,
+        }),
+    }
+}
+
+fn hwnd(h: isize) -> windows::Win32::Foundation::HWND {
+    windows::Win32::Foundation::HWND(h as *mut core::ffi::c_void)
+}
+
+/// A window's text (the tray window's says what it does with the icon).
+fn window_text(h: isize) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buf = [0u16; 256];
+    // SAFETY: a plain query with a valid buffer.
+    let n = unsafe { GetWindowTextW(hwnd(h), &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn wait_text(h: isize, want: &str) -> bool {
+    wait_for(Duration::from_secs(10), || {
+        (window_text(h) == want).then_some(())
+    })
+    .is_some()
+}
+
+/// Where the shell shows the tray icon of this window, if it has one.
+fn icon_rect(h: isize) -> Option<Rect> {
+    use windows::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
+    let id = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd(h),
+        uID: diving_windows::tray::TRAY_UID,
+        ..Default::default()
+    };
+    // SAFETY: a valid identifier.
+    unsafe { Shell_NotifyIconGetRect(&id) }
+        .ok()
+        .map(|r| Rect::from_ltrb(r.left, r.top, r.right, r.bottom))
+}
+
+/// Whether the session has a taskbar with a notification area.
+fn has_taskbar() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    // SAFETY: a plain query.
+    unsafe {
+        FindWindowW(
+            windows::core::w!("Shell_TrayWnd"),
+            windows::core::PCWSTR::null(),
+        )
+    }
+    .is_ok()
+}
+
+/// The visible windows of a class that belong to this process.
+fn visible_own(class: &str) -> Vec<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    let class: Vec<u16> = class.encode_utf16().chain([0]).collect();
+    let mut found = Vec::new();
+    let mut after = None;
+    for _ in 0..500 {
+        // SAFETY: plain queries.
+        let Ok(h) =
+            (unsafe { FindWindowExW(None, after, windows::core::PCWSTR(class.as_ptr()), None) })
+        else {
+            break;
+        };
+        after = Some(h);
+        let mut pid = 0;
+        // SAFETY: plain queries with a valid out pointer.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(h).as_bool() {
+                found.push(h.0 as isize);
+            }
+        }
+    }
+    found
+}
+
+/// 4.4: one icon per session. The first UI thread with a tray shows it, a
+/// second stands by, and takes over the moment the first ends.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn one_tray_icon_per_session_and_the_next_takes_over() {
+    use diving_windows::tray::{NO_TASKBAR, SHOWING, STANDING_BY};
+    use diving_windows::ui::Ui;
+    let taskbar = has_taskbar();
+    let shows = if taskbar { SHOWING } else { NO_TASKBAR };
+    println!("taskbar: {taskbar}");
+    let safety = Arc::new(SafetyState::new());
+    let a = Ui::start(safety.clone(), tray_settings("a")).expect("the first UI thread");
+    let wa = a.tray_window().expect("the first tray window");
+    assert!(wait_text(wa, shows), "first: {}", window_text(wa));
+    let b = Ui::start(safety.clone(), tray_settings("b")).expect("the second UI thread");
+    let wb = b.tray_window().expect("the second tray window");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(window_text(wb), STANDING_BY);
+    if taskbar {
+        println!("the icon: {:?}", icon_rect(wa));
+        assert!(
+            icon_rect(wa).is_some(),
+            "the shell has no icon for the owner"
+        );
+        assert!(icon_rect(wb).is_none(), "the second also shows an icon");
+    }
+    assert!(a.close(), "the first UI thread ended");
+    assert!(wait_text(wb, shows), "no takeover: {}", window_text(wb));
+    if taskbar {
+        assert!(
+            icon_rect(wb).is_some(),
+            "the shell has no icon for the new owner"
+        );
+        assert!(icon_rect(wa).is_none(), "the old icon stayed");
+    }
+    assert!(b.close());
+}
+
+/// The items of the menu a tray window opens when its icon is
+/// right-clicked; the menu is then closed without choosing anything.
+fn tray_menu(w: isize) -> Vec<(String, bool)> {
+    use diving_windows::tray::{TRAY_CALLBACK, TRAY_UID};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuItemCount, GetMenuState, GetMenuStringW, HMENU, MF_BYPOSITION, MF_GRAYED,
+        MN_GETHMENU, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SendMessageW,
+        WM_CANCELMODE, WM_CONTEXTMENU, WM_KEYDOWN,
+    };
+    let (x, y) = (600u32, 500u32);
+    // As the shell reports a right-click (NOTIFYICON_VERSION_4).
+    // SAFETY: posting to our own window.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(w)),
+            TRAY_CALLBACK,
+            WPARAM(((y << 16) | x) as usize),
+            LPARAM(((TRAY_UID << 16) | WM_CONTEXTMENU) as isize),
+        )
+        .expect("post the click");
+    }
+    let menu = wait_for(Duration::from_secs(5), || {
+        visible_own("#32768").first().copied()
+    })
+    .expect("the menu did not open");
+    // SAFETY: asks the menu window for its menu, then reads it.
+    let items = unsafe {
+        let m =
+            HMENU(SendMessageW(hwnd(menu), MN_GETHMENU, None, None).0 as *mut core::ffi::c_void);
+        (0..GetMenuItemCount(Some(m)).max(0) as u32)
+            .map(|i| {
+                let mut buf = [0u16; 128];
+                let n = GetMenuStringW(m, i, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+                let grayed = GetMenuState(m, i, MF_BYPOSITION) & MF_GRAYED.0 != 0;
+                (String::from_utf16_lossy(&buf[..n]), grayed)
+            })
+            .collect()
+    };
+    // Close it as a click elsewhere would.
+    // SAFETY: messages to our own windows.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd(w),
+            WM_CANCELMODE,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            2000,
+            None,
+        );
+    }
+    if wait_for(Duration::from_secs(2), || {
+        visible_own("#32768").is_empty().then_some(())
+    })
+    .is_none()
+    {
+        // SAFETY: a key message to the menu window of this process.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd(menu)),
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0),
+            );
+        }
+    }
+    assert!(
+        wait_for(Duration::from_secs(5), || visible_own("#32768")
+            .is_empty()
+            .then_some(()))
+        .is_some(),
+        "the menu did not close"
+    );
+    items
+}
+
+/// 4.4: the menu, opened as the shell does, says what agents are doing
+/// and offers Stop first; the command it sends for "Stop all agents" stops
+/// them, after which the menu says so, Stop is spent and Resume is offered
+/// (4.8), which only asks.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_tray_menu_stops_agents() {
+    use diving_windows::tray::{ID_RESUME, ID_STOP, STANDING_BY};
+    use diving_windows::ui::Ui;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_COMMAND,
+    };
+    let safety = Arc::new(SafetyState::new());
+    let ui = Ui::start(safety.clone(), tray_settings("menu")).expect("the UI thread");
+    let w = ui.tray_window().expect("the tray window");
+    assert!(
+        wait_for(Duration::from_secs(10), || (window_text(w) != STANDING_BY)
+            .then_some(()))
+        .is_some(),
+        "this thread never got the icon"
+    );
+    let items = tray_menu(w);
+    println!("menu: {items:?}");
+    let names: Vec<&str> = items.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "No agent is acting",
+            "",
+            "&Stop all agents",
+            "&Resume agents\u{2026}",
+            "",
+            "Open &logs folder",
+            "Open s&ettings",
+            "",
+            "&About Diving"
+        ]
+    );
+    assert!(items[0].1 && !items[2].1 && items[3].1, "{items:?}");
+    assert!(!safety.is_stopped(), "closing the menu chose nothing");
+
+    // What the menu sends when one of its items is chosen.
+    let choose = |id: u16| {
+        // SAFETY: a message to our own window.
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                hwnd(w),
+                WM_COMMAND,
+                WPARAM(id as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                5000,
+                None,
+            );
+        }
+    };
+    choose(ID_STOP);
+    assert!(safety.is_stopped(), "the tray's Stop did not stop agents");
+    assert!(
+        safety.stop_reason().contains("tray"),
+        "{}",
+        safety.stop_reason()
+    );
+    let items = tray_menu(w);
+    println!("menu while stopped: {items:?}");
+    assert_eq!(items[0].0, "Agents are stopped");
+    assert!(
+        items[2].1 && !items[3].1,
+        "while stopped, Stop is spent and Resume offered: {items:?}"
+    );
+
+    // 4.8: Resume only asks (the question answers to the user alone), at
+    // most once at a time, and the question goes when the UI closes.
+    choose(ID_RESUME);
+    let q = Asking::opened(RESUME_TITLE);
+    choose(ID_RESUME);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        visible_own(CONFIRM_CLASS),
+        vec![q.dialog],
+        "a second question"
+    );
+    assert!(safety.is_stopped());
+    assert!(ui.close(), "the UI or its question did not end");
+    assert!(
+        visible_own(CONFIRM_CLASS).is_empty(),
+        "the question outlived its UI"
+    );
+    assert!(safety.is_stopped(), "closing resumed the agents");
+}
+
+/// Invariant 7 at the keyboard: keys go to the foreground window, so they
+/// are refused while one of Diving's is there (its hidden tray window stays
+/// in the foreground after its menu closes), whatever the engine resolved;
+/// letting go of a key still works; and the tray window ignores WM_CLOSE,
+/// so Alt+F4 cannot take the icon away.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn keys_never_reach_a_diving_window() {
+    use diving_core::error::ErrorCode;
+    use diving_core::keys::Vk;
+    use diving_windows::ui::Ui;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CLOSE,
+    };
+    let rig = Rig::new();
+    let ui = Ui::start(rig.safety.clone(), tray_settings("keys")).expect("the UI thread");
+    let w = ui.tray_window().expect("the tray window");
+    rig.platform
+        .window_action(w as i64, WindowAction::Focus)
+        .expect("put the tray window in the foreground");
+
+    let e = rig.err("key", json!({"keys": "alt+f4"}));
+    assert!(
+        e.contains("denied_by_policy") && e.contains("Diving's own windows"),
+        "{e}"
+    );
+    let a = Vk(0x41);
+    let e = rig
+        .platform
+        .send_input(&InputEvent::Key { vk: a, down: true })
+        .expect_err("a key went to Diving's window");
+    assert_eq!(e.code, ErrorCode::DeniedByPolicy, "{e:?}");
+    rig.platform
+        .send_input(&InputEvent::Key { vk: a, down: false })
+        .expect("letting go of a key is always allowed");
+
+    // SAFETY: a message to our own window.
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            hwnd(w),
+            WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        );
+    }
+    // SAFETY: a plain query.
+    assert!(
+        unsafe { IsWindow(Some(hwnd(w))) }.as_bool(),
+        "WM_CLOSE destroyed the tray window"
+    );
+
+    // Back in the app, keys flow again (nothing cached the refusal).
+    rig.focus();
+    let shift = Vk(0x10);
+    rig.platform
+        .send_input(&InputEvent::Key {
+            vk: shift,
+            down: true,
+        })
+        .expect("a key to the app");
+    rig.platform
+        .send_input(&InputEvent::Key {
+            vk: shift,
+            down: false,
+        })
+        .expect("a key to the app");
+    assert!(ui.close());
+}
+
+/// 4.4: About names the version and how to stop agents.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn the_tray_about_box_says_how_to_stop() {
+    use diving_windows::tray::{ID_ABOUT, STANDING_BY};
+    use diving_windows::ui::Ui;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowTextW, PostMessageW, WM_CLOSE, WM_COMMAND,
+    };
+    let safety = Arc::new(SafetyState::new());
+    let ui = Ui::start(safety, tray_settings("about")).expect("the UI thread");
+    let w = ui.tray_window().expect("the tray window");
+    assert!(
+        wait_for(Duration::from_secs(10), || (window_text(w) != STANDING_BY)
+            .then_some(()))
+        .is_some()
+    );
+    // Posted: the box is modal, so a sent message would wait for it.
+    // SAFETY: posting to our own window.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(w)),
+            WM_COMMAND,
+            WPARAM(ID_ABOUT as usize),
+            LPARAM(0),
+        )
+        .expect("post");
+    }
+    let dialog = wait_for(Duration::from_secs(5), || {
+        visible_own("#32770")
+            .into_iter()
+            .find(|&d| window_text(d) == "About Diving")
+    })
+    .expect("the About box did not open");
+    // The message is the box's static text.
+    // SAFETY: plain queries on a dialog of this process.
+    let text = unsafe {
+        let mut after = None;
+        let mut all = String::new();
+        while let Ok(h) =
+            FindWindowExW(Some(hwnd(dialog)), after, windows::core::w!("Static"), None)
+        {
+            after = Some(h);
+            let mut buf = [0u16; 2048];
+            let n = GetWindowTextW(h, &mut buf).max(0) as usize;
+            all.push_str(&String::from_utf16_lossy(&buf[..n]));
+        }
+        all
+    };
+    println!("About:\n{text}");
+    // SAFETY: closing a dialog of this process.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(dialog)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    assert!(
+        wait_for(Duration::from_secs(5), || visible_own("#32770")
+            .is_empty()
+            .then_some(()))
+        .is_some(),
+        "the About box did not close"
+    );
+    assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    assert!(text.contains("press Esc twice"), "{text}");
+    assert!(text.contains("config.toml"), "{text}");
+    assert!(ui.close());
+}
+
+// ------------------------------------------------- 4.7: the confirmation
+
+use diving_core::safety::NotTheUser;
+use diving_windows::confirm::{self, Asked, CONFIRM_CLASS, Outcome, STATUS_ID};
+use diving_windows::confirm_model::{self, ID_ALLOW, ID_ALLOW_SESSION, ID_DENY};
+
+fn question(timeout: Duration) -> confirm_model::Question {
+    confirm_model::confirmation(
+        "e2e agent",
+        "click button \"Submit\" in diving-fixture.exe",
+        &["its name has \"submit\"".into()],
+        timeout,
+        None,
+    )
+}
+
+/// A question asked on its own thread, as the engine's call does (or one
+/// that Diving opened itself: no thread); denied (closed) if the test ends
+/// before it is answered.
+struct Asking<T = Asked> {
+    dialog: isize,
+    thread: Option<std::thread::JoinHandle<T>>,
+}
+
+impl Asking {
+    fn start(q: confirm_model::Question, end: impl Fn() -> bool + Send + 'static) -> Asking {
+        Asking::run(move || confirm::ask(&q, &end))
+    }
+}
+
+impl Asking<()> {
+    /// The question with this title that Diving opened in this process.
+    fn opened(title: &str) -> Asking<()> {
+        Asking {
+            dialog: wait_question(title).expect("the question did not show"),
+            thread: None,
+        }
+    }
+}
+
+/// This process's visible question with this title.
+fn wait_question(title: &str) -> Option<isize> {
+    wait_for(Duration::from_secs(10), || {
+        visible_own(CONFIRM_CLASS)
+            .into_iter()
+            .find(|&h| window_text(h) == title)
+    })
+}
+
+impl<T: std::fmt::Debug + Send + 'static> Asking<T> {
+    /// Run `asks` on a thread of its own and find the question it shows.
+    fn run(asks: impl FnOnce() -> T + Send + 'static) -> Asking<T> {
+        let thread = std::thread::spawn(asks);
+        let dialog = wait_for(Duration::from_secs(10), || {
+            visible_own(CONFIRM_CLASS).first().copied()
+        })
+        .expect("the question did not show");
+        Asking {
+            dialog,
+            thread: Some(thread),
+        }
+    }
+
+    fn item(&self, id: i32) -> isize {
+        use windows::Win32::UI::WindowsAndMessaging::GetDlgItem;
+        // SAFETY: a plain query.
+        unsafe { GetDlgItem(Some(hwnd(self.dialog)), id) }
+            .map(|h| h.0 as isize)
+            .expect("a control of the question")
+    }
+
+    fn status(&self) -> String {
+        window_text(self.item(STATUS_ID))
+    }
+
+    fn is_open(&self) -> bool {
+        visible_own(CONFIRM_CLASS).contains(&self.dialog)
+    }
+
+    /// The control with the keyboard focus on the question's thread.
+    fn focus(&self) -> isize {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GUITHREADINFO, GetGUIThreadInfo, GetWindowThreadProcessId,
+        };
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: plain queries with a valid out structure.
+        unsafe {
+            let tid = GetWindowThreadProcessId(hwnd(self.dialog), None);
+            GetGUIThreadInfo(tid, &mut info).expect("GetGUIThreadInfo");
+        }
+        info.hwndFocus.0 as isize
+    }
+
+    /// Wait until the status line shows `why`, the question still open.
+    fn shows(&self, why: NotTheUser, what: &str) {
+        let seen = wait_for(Duration::from_secs(3), || {
+            self.status().starts_with(why.explain()).then_some(())
+        });
+        println!("after {what}: {}", self.status());
+        assert!(seen.is_some(), "{what}: expected {why:?}");
+        assert!(self.is_open(), "{what} answered the question");
+    }
+
+    /// Bring the question to the front as a program can (a click that
+    /// reaches no control: left of the `safe` button) and wait until the
+    /// `grant` button wakes up.
+    fn arm(&self, grant: i32, safe: i32) {
+        let r = window_rect(self.dialog);
+        let b = window_rect(self.item(safe));
+        click_untagged(Point::new(r.x + 12, b.y + b.h / 2));
+        let armed = wait_for(Duration::from_secs(5), || {
+            is_enabled(self.item(grant)).then_some(())
+        });
+        assert!(armed.is_some(), "the granting button never woke up");
+    }
+
+    fn answer(mut self) -> T {
+        let t = self.thread.take().expect("asked once");
+        let asked = t.join().expect("the question's thread");
+        println!("answer: {asked:?}");
+        asked
+    }
+}
+
+impl<T> Drop for Asking<T> {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        let open = visible_own(CONFIRM_CLASS).contains(&self.dialog);
+        if open {
+            // SAFETY: closing a window of this process (it denies).
+            unsafe {
+                let _ = PostMessageW(Some(hwnd(self.dialog)), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn window_rect(h: isize) -> Rect {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut r = RECT::default();
+    // SAFETY: a plain query with a valid out pointer.
+    unsafe { GetWindowRect(hwnd(h), &mut r) }.expect("GetWindowRect");
+    Rect::from_ltrb(r.left, r.top, r.right, r.bottom)
+}
+
+fn is_enabled(h: isize) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    // SAFETY: a plain query.
+    unsafe { IsWindowEnabled(hwnd(h)) }.as_bool()
+}
+
+/// Press and release a key with SendInput, as any other program would.
+fn key_untagged(vk: u16) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY,
+    };
+    let mk = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [mk(KEYBD_EVENT_FLAGS(0)), mk(KEYEVENTF_KEYUP)];
+    // SAFETY: fully initialised keyboard INPUT records.
+    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    assert_eq!(sent as usize, inputs.len(), "SendInput");
+}
+
+/// 4.7: no program can answer for the user. An agent with a shell would
+/// try these: SendInput on Allow, posted clicks and keys, BM_CLICK (what
+/// UI Automation's Invoke does), a sent or posted WM_COMMAND, moving the
+/// focus with Tab, minimizing the question. Each is ignored, for the
+/// reason the status line names; denying still works for anyone.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_confirmation_counts_only_the_users_own_press() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::SystemServices::MK_LBUTTON;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN, VK_SPACE, VK_TAB};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, BN_CLICKED, IsIconic, PostMessageW, SC_MINIMIZE, SendMessageW, WM_COMMAND,
+        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SYSCOMMAND,
+    };
+    let q = Asking::start(question(Duration::from_secs(120)), || false);
+    let (allow, session, deny) = (q.item(ID_ALLOW), q.item(ID_ALLOW_SESSION), q.item(ID_DENY));
+    println!("question: {:?}", window_rect(q.dialog));
+    println!("status: {}", q.status());
+    assert_eq!(window_text(q.dialog), "Diving: allow this action?");
+    assert_eq!(window_text(allow), "Allow");
+    assert_eq!(window_text(deny), "Deny");
+    assert_eq!(q.focus(), deny, "the safe choice has the focus");
+
+    // A program can bring the question to the front (a click that
+    // reaches no control); the granting buttons wake up a moment later.
+    q.arm(ID_ALLOW, ID_DENY);
+
+    let center = |h: isize| {
+        let r = window_rect(h);
+        Point::new(r.x + r.w / 2, r.y + r.h / 2)
+    };
+    let mouse_at = |h: isize| {
+        let r = window_rect(h);
+        LPARAM((((r.h / 2) as isize) << 16) | (r.w / 2) as isize)
+    };
+    let command = |id: i32, h: isize| {
+        (
+            WPARAM(((BN_CLICKED as usize) << 16) | id as usize),
+            LPARAM(h),
+        )
+    };
+
+    click_untagged(center(allow));
+    q.shows(NotTheUser::Injected, "a SendInput click on Allow");
+
+    // SAFETY (this block and the next ones): messages to windows of this
+    // process, as another program could send them.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(allow)),
+            WM_LBUTTONDOWN,
+            WPARAM(MK_LBUTTON.0 as usize),
+            mouse_at(allow),
+        )
+        .unwrap();
+        PostMessageW(Some(hwnd(allow)), WM_LBUTTONUP, WPARAM(0), mouse_at(allow)).unwrap();
+    }
+    q.shows(NotTheUser::Posted, "a posted click on Allow");
+
+    unsafe {
+        SendMessageW(hwnd(allow), BM_CLICK, None, None);
+    }
+    q.shows(NotTheUser::Sent, "BM_CLICK on Allow");
+    // A button takes the focus when it handles BM_CLICK; the question puts
+    // it back where the user left it.
+    let back = wait_for(Duration::from_secs(2), || (q.focus() == deny).then_some(()));
+    assert!(back.is_some(), "BM_CLICK left the focus on Allow");
+
+    let (wp, lp) = command(ID_ALLOW, allow);
+    unsafe {
+        PostMessageW(Some(hwnd(q.dialog)), WM_COMMAND, wp, lp).unwrap();
+    }
+    q.shows(NotTheUser::NoInput, "a posted WM_COMMAND for Allow");
+
+    unsafe {
+        PostMessageW(
+            Some(hwnd(session)),
+            WM_KEYDOWN,
+            WPARAM(VK_SPACE.0 as usize),
+            LPARAM(1),
+        )
+        .unwrap();
+        PostMessageW(
+            Some(hwnd(session)),
+            WM_KEYUP,
+            WPARAM(VK_SPACE.0 as usize),
+            LPARAM(0xC000_0001),
+        )
+        .unwrap();
+    }
+    q.shows(
+        NotTheUser::Posted,
+        "a posted Space on Allow for this session",
+    );
+
+    let (wp, lp) = command(ID_ALLOW_SESSION, session);
+    unsafe {
+        SendMessageW(hwnd(q.dialog), WM_COMMAND, Some(wp), Some(lp));
+    }
+    q.shows(
+        NotTheUser::Sent,
+        "a sent WM_COMMAND for Allow for this session",
+    );
+
+    // A program's keys reach no control: the focus stays on Deny, and an
+    // Enter neither answers nor closes the question.
+    key_untagged(VK_TAB.0);
+    key_untagged(VK_TAB.0);
+    key_untagged(VK_RETURN.0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(q.focus(), deny, "a program moved the focus");
+    assert!(q.is_open(), "a program's Enter answered the question");
+
+    // Nor can a program hide it away.
+    unsafe {
+        PostMessageW(
+            Some(hwnd(q.dialog)),
+            WM_SYSCOMMAND,
+            WPARAM(SC_MINIMIZE as usize),
+            LPARAM(0),
+        )
+        .unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    // SAFETY: a plain query.
+    assert!(!unsafe { IsIconic(hwnd(q.dialog)) }.as_bool(), "minimized");
+    assert!(q.is_open());
+
+    // Anyone may deny.
+    unsafe {
+        SendMessageW(hwnd(deny), BM_CLICK, None, None);
+    }
+    let asked = q.answer();
+    assert_eq!(asked.outcome, Outcome::Chosen(ID_DENY));
+    assert_eq!(
+        asked.ignored,
+        vec![
+            NotTheUser::Injected,
+            NotTheUser::Posted,
+            NotTheUser::Sent,
+            NotTheUser::NoInput,
+            NotTheUser::Posted,
+            NotTheUser::Sent,
+        ]
+    );
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "the question stayed");
+}
+
+/// 4.7: the question starts with its granting buttons asleep, stays out of
+/// screenshots, and goes away when its time is up or the caller ends it.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_question_starts_disarmed_and_ends_by_timeout_or_request() {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
+    let started = Instant::now();
+    let q = Asking::start(question(Duration::from_millis(2500)), || false);
+    assert!(!is_enabled(q.item(ID_ALLOW)), "Allow was available at once");
+    assert!(!is_enabled(q.item(ID_ALLOW_SESSION)));
+    assert!(is_enabled(q.item(ID_DENY)));
+    let mut affinity = 0u32;
+    // SAFETY: a plain query with a valid out pointer.
+    let known = unsafe { GetWindowDisplayAffinity(hwnd(q.dialog), &mut affinity) }.is_ok();
+    println!("display affinity: {known} {affinity:#x}");
+    assert!(
+        known && affinity == 0x11,
+        "the question shows in screenshots"
+    );
+    // Everything fits: the buttons inside the window, side by side.
+    let r = window_rect(q.dialog);
+    let buttons = [ID_ALLOW, ID_ALLOW_SESSION, ID_DENY].map(|id| window_rect(q.item(id)));
+    println!(
+        "question {r:?}, buttons {buttons:?}, status {:?}",
+        q.status()
+    );
+    for (i, b) in buttons.iter().enumerate() {
+        assert_eq!(r.intersect(b), Some(*b), "button {i} outside the question");
+        if i > 0 {
+            assert!(buttons[i - 1].right() <= b.x, "buttons overlap");
+        }
+    }
+    assert!(
+        q.status()
+            .contains("If you do not answer, Diving denies it in")
+    );
+    let asked = q.answer();
+    let took = started.elapsed();
+    assert_eq!(asked.outcome, Outcome::TimedOut, "after {took:?}");
+    assert!(took >= Duration::from_millis(2500) && took < Duration::from_secs(6));
+    assert!(asked.ignored.is_empty());
+
+    let end = Arc::new(AtomicBool::new(false));
+    let e = end.clone();
+    let q = Asking::start(question(Duration::from_secs(120)), move || {
+        e.load(Ordering::SeqCst)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    end.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    let asked = q.answer();
+    assert_eq!(asked.outcome, Outcome::Ended);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "the question stayed");
+
+    // Asking again and again leaves no window, font or brush behind.
+    let (before, after) = std::thread::spawn(|| {
+        let q = question(Duration::from_secs(60));
+        let once = || assert_eq!(confirm::ask(&q, &|| true).outcome, Outcome::Ended);
+        once();
+        let before = gui_objects();
+        for _ in 0..20 {
+            once();
+        }
+        (before, gui_objects())
+    })
+    .join()
+    .expect("the asking thread");
+    println!("USER and GDI objects: before {before:?}, after 20 questions {after:?}");
+    assert!(after.0 <= before.0 + 2, "USER objects leak");
+    assert!(after.1 <= before.1 + 2, "GDI objects leak");
+}
+
+// ------------------------------------------------------ 4.8: resuming
+
+use diving_windows::confirm_model::{ID_RESUME, ID_STAY, RESUME_TITLE};
+use diving_windows::resume::{self, ResumeAsked, Resumed, StopState};
+
+/// A stop that the test holds, as `diving resume` holds the session's.
+struct TestStop {
+    stopped: AtomicBool,
+    resumes: AtomicUsize,
+}
+
+impl TestStop {
+    fn new(stopped: bool) -> Arc<TestStop> {
+        Arc::new(TestStop {
+            stopped: AtomicBool::new(stopped),
+            resumes: AtomicUsize::new(0),
+        })
+    }
+}
+
+impl StopState for TestStop {
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+    fn reason(&self) -> String {
+        "Esc was pressed twice".into()
+    }
+    fn resume(&self) {
+        self.resumes.fetch_add(1, Ordering::SeqCst);
+        self.stopped.store(false, Ordering::SeqCst);
+    }
+}
+
+fn ask_resume(stop: &Arc<TestStop>, timeout: Duration) -> Asking<ResumeAsked> {
+    let stop = stop.clone();
+    Asking::run(move || resume::ask(&*stop, timeout, &|| false))
+}
+
+/// 4.8: no program can resume agents through the question: a SendInput
+/// click, BM_CLICK and a posted WM_COMMAND on Resume are each ignored. One
+/// question at a time: a second request finds the open one. Anyone may
+/// decline.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_resume_question_resumes_only_for_the_user() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, BN_CLICKED, PostMessageW, SendMessageW, WM_COMMAND,
+    };
+    let stop = TestStop::new(true);
+    let q = ask_resume(&stop, Duration::from_secs(60));
+    let (resume_button, stay) = (q.item(ID_RESUME), q.item(ID_STAY));
+    println!(
+        "question: {:?}; status: {}",
+        window_rect(q.dialog),
+        q.status()
+    );
+    assert_eq!(window_text(q.dialog), RESUME_TITLE);
+    assert_eq!(window_text(resume_button), "Resume");
+    assert_eq!(window_text(stay), "Stay stopped");
+    assert_eq!(q.focus(), stay, "the safe choice has the focus");
+    assert!(
+        q.status()
+            .contains("If you do not answer, agents stay stopped and this closes in"),
+        "{}",
+        q.status()
+    );
+    q.arm(ID_RESUME, ID_STAY);
+
+    let r = window_rect(resume_button);
+    click_untagged(Point::new(r.x + r.w / 2, r.y + r.h / 2));
+    q.shows(NotTheUser::Injected, "a SendInput click on Resume");
+    // SAFETY (both blocks): messages to windows of this process, as another
+    // program could send them.
+    unsafe {
+        SendMessageW(hwnd(resume_button), BM_CLICK, None, None);
+    }
+    q.shows(NotTheUser::Sent, "BM_CLICK on Resume");
+    unsafe {
+        PostMessageW(
+            Some(hwnd(q.dialog)),
+            WM_COMMAND,
+            WPARAM(((BN_CLICKED as usize) << 16) | ID_RESUME as usize),
+            LPARAM(resume_button),
+        )
+        .unwrap();
+    }
+    q.shows(NotTheUser::NoInput, "a posted WM_COMMAND for Resume");
+
+    // A second request, from the tray, the pill or `diving resume`, opens
+    // no second question.
+    let second = {
+        let stop = stop.clone();
+        std::thread::spawn(move || resume::ask(&*stop, Duration::from_secs(60), &|| false))
+            .join()
+            .expect("the second request")
+    };
+    assert_eq!(second.answer, Resumed::AlreadyAsking);
+    assert_eq!(visible_own(CONFIRM_CLASS), vec![q.dialog]);
+    assert!(stop.is_stopped());
+
+    // SAFETY: as above.
+    unsafe {
+        SendMessageW(hwnd(stay), BM_CLICK, None, None);
+    }
+    let asked = q.answer();
+    assert_eq!(asked.answer, Resumed::No);
+    assert_eq!(
+        asked.ignored,
+        vec![NotTheUser::Injected, NotTheUser::Sent, NotTheUser::NoInput]
+    );
+    assert!(stop.is_stopped(), "a program resumed the agents");
+    assert_eq!(stop.resumes.load(Ordering::SeqCst), 0);
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "the question stayed");
+}
+
+/// 4.8: there is nothing to ask when agents are not stopped; the question
+/// goes away by itself when they are resumed elsewhere, when its time is
+/// up, or when its process closes; each time they stay as they were.
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_resume_question_ends_without_resuming() {
+    let free = TestStop::new(false);
+    let asked = resume::ask(&*free, Duration::from_secs(60), &|| false);
+    assert_eq!(asked.answer, Resumed::NotStopped);
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "asked anyway");
+
+    let stop = TestStop::new(true);
+    let q = ask_resume(&stop, Duration::from_secs(60));
+    // As when the user answered another Diving process's question.
+    stop.stopped.store(false, Ordering::SeqCst);
+    let t = Instant::now();
+    assert_eq!(q.answer().answer, Resumed::NotStopped);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+
+    stop.stopped.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    let q = ask_resume(&stop, Duration::from_millis(2500));
+    assert_eq!(q.answer().answer, Resumed::TimedOut);
+    assert!(t.elapsed() >= Duration::from_millis(2500));
+
+    let closing = Arc::new(AtomicBool::new(false));
+    let q = {
+        let (stop, closing) = (stop.clone(), closing.clone());
+        Asking::run(move || {
+            resume::ask(&*stop, Duration::from_secs(60), &|| {
+                closing.load(Ordering::SeqCst)
+            })
+        })
+    };
+    closing.store(true, Ordering::SeqCst);
+    assert_eq!(q.answer().answer, Resumed::Ended);
+    assert!(stop.is_stopped());
+    assert_eq!(stop.resumes.load(Ordering::SeqCst), 0);
+    assert!(visible_own(CONFIRM_CLASS).is_empty(), "a question stayed");
+}
+
+/// A second fixture, outside any rig: its window id once it shows.
+fn spare_fixture(rig: &Rig, title: &str) -> (Child, i64) {
+    let child = Command::new(FIXTURE)
+        .args(["--title", title, "--exit-after", "120"])
+        .spawn()
+        .expect("start a second fixture");
+    let id = wait_for(Duration::from_secs(15), || {
+        rig.platform
+            .windows()
+            .ok()?
+            .into_iter()
+            .find(|w| w.title == title)
+            .map(|w| w.id)
+    })
+    .expect("the second fixture did not appear");
+    (child, id)
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_hung_app_does_not_hold_up_diving() {
+    let rig = Rig::build(config(), true, &["--hang-after", "4000"]);
+    wait_for(Duration::from_secs(10), || {
+        read_state(&rig.state).filter(|s| s["event"] == "hanging")
+    })
+    .expect("the fixture did not start hanging");
+    // Windows calls a window hung after 5 s without answering.
+    std::thread::sleep(Duration::from_millis(5500));
+
+    let t = Instant::now();
+    let out = rig.call("observe", json!({"window": rig.title}));
+    let observe = t.elapsed();
+    println!(
+        "observe of the hung app: {observe:?}, error: {}",
+        out.is_error
+    );
+    assert!(
+        observe < Duration::from_secs(25),
+        "observe took {observe:?}"
+    );
+
+    let t = Instant::now();
+    rig.ok("windows", json!({}));
+    let windows = t.elapsed();
+    let t = Instant::now();
+    rig.ok("screenshot", json!({}));
+    let shot = t.elapsed();
+    println!("then windows: {windows:?}, screenshot: {shot:?}");
+    assert!(windows < Duration::from_secs(5), "windows took {windows:?}");
+    assert!(shot < Duration::from_secs(10), "screenshot took {shot:?}");
+
+    // Another app is still read at once: the stuck UI Automation worker
+    // was left behind.
+    let title = format!("Diving Fixture {}-responsive", std::process::id());
+    let (mut other, _) = spare_fixture(&rig, &title);
+    let t = Instant::now();
+    let out = rig.ok("observe", json!({"window": title}));
+    let fresh = t.elapsed();
+    println!("observe of a responsive app after that: {fresh:?}");
+    assert!(out.text.contains("Submit"), "{}", out.text);
+    assert!(fresh < Duration::from_secs(10), "observe took {fresh:?}");
+    let _ = other.kill();
+    let _ = other.wait();
+}
+
+#[test]
+#[ignore = "drives the real desktop; run on the CI runner"]
+fn a_huge_list_is_cut_short_and_read_quickly() {
+    let rig = Rig::build(config(), true, &["--items", "3000"]);
+    let t = Instant::now();
+    let out = rig.ok(
+        "observe",
+        json!({"window": rig.title, "include_offscreen": true}),
+    );
+    let took = t.elapsed();
+    let items = out.text.matches("\"Item ").count();
+    println!(
+        "observe with 3000 list items: {took:?}, {} characters, {items} items listed",
+        out.text.len()
+    );
+    // Default max_elements is 300: far fewer than 3000 items are listed,
+    // and the answer says the outline was cut short.
+    assert!(items > 0 && items < 300, "{items} items");
+    assert!(out.text.len() < 60_000, "{} characters", out.text.len());
+    assert!(took < Duration::from_secs(15), "observe took {took:?}");
+
+    // find searches past what observe lists.
+    let t = Instant::now();
+    let out = rig.ok(
+        "find",
+        json!({"window": rig.title, "name": "Item 2999", "exact": true, "include_offscreen": true}),
+    );
+    let found = t.elapsed();
+    println!("find of the 2999th item: {found:?}");
+    assert!(out.text.contains("Item 2999"), "{}", out.text);
+    assert!(found < Duration::from_secs(15), "find took {found:?}");
 }

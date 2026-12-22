@@ -8,19 +8,27 @@
 #![cfg_attr(not(test), deny(clippy::print_stdout))]
 
 pub mod cmdline;
+pub mod confirm_model;
 pub mod coords;
 pub mod overlay;
+pub mod tray_model;
 
 #[cfg(windows)]
 mod acl;
+#[cfg(windows)]
+pub mod app;
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
+pub mod confirm;
+#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod display;
+#[cfg(windows)]
+pub mod doctor;
 #[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
@@ -38,11 +46,19 @@ mod platform;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
+pub mod protect;
+#[cfg(windows)]
+pub mod resume;
+#[cfg(windows)]
+pub mod secret;
+#[cfg(windows)]
 mod shared;
 #[cfg(windows)]
 mod stop;
 #[cfg(windows)]
 mod toplevel;
+#[cfg(windows)]
+pub mod tray;
 #[cfg(windows)]
 pub mod ui;
 #[cfg(windows)]

@@ -6,6 +6,7 @@ use crate::util::{from_wide, rect_of, to_hwnd, to_point, win_error, window_id};
 use diving_core::error::{ToolError, ToolResult};
 use diving_core::geometry::{Point, Rect};
 use diving_core::platform::{WindowAction, WindowId, WindowInfo};
+use diving_core::policy::{DIVING_PROGRAMS, WINDOW_CLASS_PREFIX};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -59,6 +60,17 @@ pub fn pid_of(h: HWND) -> u32 {
     // SAFETY: valid out pointer.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     pid
+}
+
+/// Whether `h` is a window of Diving itself: of this process, of another
+/// Diving program, or of a `Diving.` window class (the same test as
+/// `Policy::is_diving`, for the places that have a window, not its facts).
+pub fn is_diving(h: HWND, own_pid: u32) -> bool {
+    let pid = pid_of(h);
+    (pid != 0 && pid == own_pid)
+        || class_name(h).starts_with(WINDOW_CLASS_PREFIX)
+        || process::image_name(pid)
+            .is_some_and(|n| DIVING_PROGRAMS.iter().any(|p| n.eq_ignore_ascii_case(p)))
 }
 
 fn cloaked(h: HWND) -> bool {

@@ -74,7 +74,7 @@ events, failing safe when hooks die), not as verified code.
 | Perception | UI Automation tree first (CacheRequest, one cross-process batch), screenshots (GDI) with optional set-of-marks labels, Windows.Media.Ocr fallback | Accessibility gives exact, DPI-independent targets that work in the background; vision covers apps without accessibility |
 | Action | UIA patterns (Invoke, Toggle, Value, SelectionItem, ExpandCollapse, ...) first; SendInput (tagged) fallback | Patterns do not move the user's pointer; real input covers everything else |
 | Process model | One process per connected agent (`diving mcp`), lazily activated: no hooks, tray icon or overlay until the first tool call; cross-process stop event and actor lease | No resident daemon or IPC to fail; idle MCP servers cost nothing; one agent acts at a time |
-| UI | Native Win32: tray icon, capture-excluded "agent is active" pill with Stop, click-through target highlight, TaskDialog confirmations | No web runtime; overlay never appears in the agent's screenshots |
+| UI | Native Win32: tray icon, capture-excluded "agent is active" pill with Stop, click-through target highlight, Diving's own confirmation window | No web runtime; overlay never appears in the agent's screenshots |
 | Config | TOML at `%APPDATA%\Diving\config.toml`, commented defaults written on first run | Human-editable, diffable |
 | Logs | JSONL audit per session at `%LOCALAPPDATA%\Diving\logs`, optional screenshots, HTML report | Replayable record of what every agent did |
 | Packaging | Per-user MSI (WiX, built on the Windows CI runner) and portable ZIP | No admin rights needed; enterprise-friendly silent install |
@@ -101,7 +101,7 @@ events, failing safe when hooks die), not as verified code.
  |   UIA thread (MTA, cache requests, element store)   capture (GDI BitBlt / PrintWindow)        |
  |   input (SendInput, tagged, paced Unicode)          windows, processes, monitors, DPI         |
  |   hook thread (LL keyboard/mouse: Esc Esc, takeover) hotkey, stop event, actor lease          |
- |   UI thread (tray, pill, highlight, TaskDialog)     OCR (WinRT), clipboard, launch            |
+ |   UI thread (tray, pill, highlight, questions)      OCR (WinRT), clipboard, launch            |
  +-----------------------------------------------------------------------------------------------+
 ```
 
@@ -114,8 +114,11 @@ Crates:
   `Engine`, and `FakePlatform`.
 - `crates/diving-windows`: `WindowsPlatform`, the only crate with Windows
   `unsafe` code; compiled for Windows only.
-- `crates/diving`: binaries `diving` (console: CLI, MCP stdio/HTTP, agent
-  loop) and `diving-app` (GUI launcher for the Start menu).
+- `crates/diving`: the console binary `diving` (CLI, MCP stdio/HTTP, agent
+  loop).
+- `crates/diving-app`: the GUI binary `diving-app` (the tray from sign-in;
+  its logic is `diving_windows::app`). Current layout:
+  [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 4. Tool surface (MCP and CLI share it)
 
@@ -152,7 +155,11 @@ and a recovery step.
   Diving's own windows (in every Diving process: by program name and by
   the `Diving.` window-class prefix), and a dialog button only counts when
   the click or key press was physical (not injected by any program).
-  Default answer is deny; unanswered dialogs time out as deny.
+  Default answer is deny; unanswered dialogs time out as deny. The dialog
+  is Diving's own window with its own message loop, not a TaskDialog: the
+  loop sees where each press comes from (the input queue or a program's
+  posted message, hardware or injected, sent by another thread) and drops
+  every press that is not the user's before a button sees it.
 - Emergency stop: Esc pressed twice (by the user or any program other than
   Diving; stopping is always safe), a configurable hotkey (default
   Ctrl+Alt+End), the tray menu, or the Stop button on the pill. A
@@ -229,19 +236,129 @@ on it.
   logged; ending an HTTP session cancels its calls at once instead of
   after rmcp's 5 s drain; stray stdout prints fail clippy; agent names
   cannot fake lines or reorder text.*
-- [ ] **Phase 4: Safety UI.** Tray, pill, highlight, TaskDialog confirmations
+- [x] **Phase 4: Safety UI.** Tray, pill, highlight, confirmations
   with the physical-input check. Exit: CI test that an injected click cannot
   answer a confirmation; manual checklist in `docs/TESTING.md`.
-- [ ] **Phase 5: agent loop, CLI, setup.** `diving run` with OpenAI-compatible
+  *Result (CI run 50018299061, commit 1a27bfa: 31 desktop tests, 5 MCP desktop
+  tests, 126 core tests): agents cannot see or act on Diving's own windows
+  in any Diving process. While an agent acts, a pill names it and its
+  action, with a Stop button, and an outline surrounds the target; both
+  stay out of screenshots and move out of the way of a click. One tray
+  icon per Windows session (the next process takes over) stops every
+  agent, offers Resume while stopped, and opens the logs, the settings and
+  an About box. A confirmation is Diving's own window, and only the user's
+  own click or key press answers it: presses that a program injects,
+  posts or sends are ignored and logged (through `diving mcp`:
+  `an_agent_cannot_answer_its_own_question`), a press before the question
+  has been in front for a second does not count, and a timeout, stop or
+  cancel denies. The tray, the pill and `diving resume` all resume only
+  through the same kind of question, one at a time per session. The
+  manual checklist for what CI cannot check is `docs/TESTING.md`. Review
+  fixes: stops and resumes were missing from the audit log (now recorded
+  once per change by a writer thread, so the keyboard hook never waits
+  for the disk; a second pass on concurrency added the stop already in
+  force when a server starts and the last records before it exits);
+  confirmation timeouts of 1 to 4 s were accepted, though nobody can
+  answer before the question arms (now 5 s at least); the pill's Resume
+  offer was cut from 8 s to 2.5 s when the stopped action ended.*
+- [x] **Phase 5: agent loop, CLI, setup.** `diving run` with OpenAI-compatible
   (OpenAI, OpenRouter, Ollama, LM Studio, vLLM, Gemini) and Anthropic
   providers; `doctor`, `setup` (backed-up, idempotent client config),
   `logs`/`report`, CLI one-shots. Exit: provider tests against a local mock
   server; setup tests on fixture config files.
-- [ ] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
+  *Result (CI runs 50020163868 for 5.1, 50022675828 for 5.2, 50025989973
+  for 5.3, 50212673716 for 5.4, 50213987554 for 5.5, 50834391722 for
+  the closing commit): `diving call`, `diving tools` and `diving config` drive
+  the tools from a terminal; `diving doctor` checks the settings, the audit
+  log folder, the stop keys, the agent apps, the built-in agent and the
+  desktop, and ran on the runner's desktop; `diving setup` writes Claude
+  Desktop, Codex CLI and Gemini CLI settings with a backup and no change
+  when run twice (fixture files), registers with Claude Code by its own
+  command and prints snippets for the rest. `diving run` drives the tools
+  with Anthropic's Messages API or any Chat Completions service: tested
+  against local mock servers for both request shapes (byte-identical
+  history so caching works, thinking echoed verbatim, images), retries by
+  the SDKs' rules (429 retried, a spending cap not), a stop or Ctrl+C
+  ending a run within 3 s, max steps, refusals, truncation and the 30 MiB
+  request guard. Keys come from the environment or Windows Credential
+  Manager (`diving config set-key`) and never appear in output or logs.
+  `diving logs` lists, shows and follows sessions; `diving report` writes a
+  page with no scripts that escapes everything from the screen. Not
+  verified here: a run against the real Anthropic or OpenAI services (no
+  key on CI), and the manual checklist sections 8 and 9 of
+  `docs/TESTING.md`. Review fixes: an HTTP redirect could have carried the
+  API key to another host (redirects are not followed now); a failed
+  connection printed its whole error chain (now the innermost cause, with a
+  hint); `diving logs --follow` stayed on a finished session (it moves on
+  to the newer one); `privacy.record_screenshots` was documented but read
+  by nothing (now a masked picture of the desktop after each action that
+  was let through, named by `diving logs`, linked from the report, which
+  links only paths of the form Diving writes and never changes the
+  coordinates the agent's x/y refer to); `diving doctor` said nothing about
+  the built-in agent (now an `agent` row: model, address and where the key
+  comes from, never the key, without contacting the service); the docs
+  named an unverified Ollama model and overstated how long a stop lasts
+  after a run.*
+- [x] **Phase 6: packaging and docs.** MSI + ZIP built in CI, install and
   uninstall checked on the runner; README, architecture, security, tools,
   configuration, development docs. Exit: CI installs the MSI, runs
   `diving doctor` and an MCP session from the installed copy, uninstalls
   cleanly.
+  *Progress: 6.1 `diving-app` (CI run 50849859805, after a fix: the agent
+  process's tray must not offer Quit); 6.2–6.5 release build, MSI (WiX
+  5.0.2), ZIP and install test: exit criterion met in CI run 50850890722;
+  6.6 docs (CI run 50852779801). Left: 6.7, three review rounds.*
+  *6.7 round 1, safety and security (every §3.4 invariant against its
+  tests): (1) an agent typing into Notepad through Diving could loosen
+  `config.toml` (profile, deny list, stop keys), effective at the next
+  start: now every loosening change waits for the user's own press
+  (`diving config accept`), the accepted settings are sealed with DPAPI,
+  and `doctor`, `config check` and the session log list what waits
+  (`diving_core::guard`, invariant 15); (2) the same edit could set
+  `agent.base_url` and `api_key_env = "ANTHROPIC_API_KEY"` and send the
+  user's key to any server on the next `diving run`: both are guarded;
+  (3) `diving config set-key` took its default host from that unguarded
+  `base_url`, so the user could save their key for the agent's server:
+  it now uses the guarded value; (4) invariant 4 (no input while the stop
+  hooks are down) had no test: `no_input_is_sent_while_the_stop_keys_are_not_armed`,
+  mutation-checked.*
+  *6.7 round 2, reliability and performance, measured on the CI runner
+  (job 156969732063, commit 52c420f): (1) nothing tested an app that
+  stops answering: with the fixture's UI thread blocked
+  (`--hang-after`), `observe` of it ends in 4.0 s with a timeout error,
+  then `windows` takes 2 ms, a screenshot 2.1 s, and `observe` of another
+  app 42 ms (`a_hung_app_does_not_hold_up_diving`); (2) each call to an
+  app that never answers could strand one more UI Automation thread
+  (8 MB stack reserved): now at most 4 (`workers_stuck_in_hung_apps_are_capped`);
+  (3) huge trees were untested: a 3000-item list is observed in 0.95 s
+  as 287 items in 14.6k characters, and `find` reaches item 2999 in
+  0.79 s (`a_huge_list_is_cut_short_and_read_quickly`); (4) idle cost was
+  unmeasured: an idle `diving mcp`, after its first action started UI
+  Automation, the hooks and the UI thread, used no measurable CPU over
+  10 s (below the 15.6 ms resolution of process times) with a 27.3 MB
+  working set (`an_idle_server_uses_almost_no_cpu_or_memory`).*
+  *Not simulated: a slow machine against Windows' time limit for
+  low-level hooks; the liveness check before input re-arms a removed hook
+  (HANDOFF §6 follow-ups).*
+  *6.7 round 3, install, upgrade, uninstall and docs (Package job
+  156981506397, run 50860693089, commit f1a2405, all jobs green):
+  (1) installing a rebuilt MSI of the same version added a second
+  "Diving" beside the first, and msiexec still exited 0: now
+  `AllowSameVersionUpgrades`, tested by installing the same version built
+  again; (2) the upgrade test itself was wrong: PowerShell names ignore
+  case, so build.ps1's `-Version` was overwritten by `$version` and the
+  "next" MSI was 0.1.0 again: the parameter is `-SetVersion`; (3) upgrading
+  over a running `diving-app` was untested, and identical binaries would
+  not even be replaced: the next MSI now carries changed programs, and CI
+  checks that the running `diving-app.exe` is replaced, msiexec exits 0
+  without a restart, and one Diving of the new version remains; (4) the
+  README said to quit Diving before upgrading (not needed), and did not
+  mention SmartScreen on the unsigned installer, `diving setup --remove`
+  before uninstalling (agent apps would start a removed program), or
+  running setup again after moving the ZIP's folder.*
+  *Phase 6 exit criterion met: CI installs the MSI, runs `diving doctor`
+  and an MCP session from the installed copy, upgrades it and uninstalls
+  cleanly.*
 
 Each phase ends with a self-review pass (at least three concrete weaknesses
 found and fixed) before the next starts.

@@ -1,15 +1,18 @@
 //! The audit log: one JSON object per line, one file per agent session, in
 //! `%LOCALAPPDATA%\Diving\logs`. Every tool call is recorded with its
 //! arguments (secrets redacted), the policy decision, the outcome and its
-//! duration, so what an agent did can be reviewed afterwards.
+//! duration, so what an agent did can be reviewed afterwards; so is every
+//! stop and resume ([`stop_recorder`]).
 
+use crate::safety::SafetyListener;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// UTC timestamp in RFC 3339 with milliseconds: 2026-12-16T12:34:56.789Z.
@@ -156,6 +159,21 @@ impl AuditLog {
         &self.session
     }
 
+    /// Save the image recorded after action `seq` in the session's folder
+    /// next to the log, and return its path relative to the log directory
+    /// (always with `/`). Fails when the log is disabled.
+    pub fn save_image(&self, seq: u64, ext: &str, data: &[u8]) -> io::Result<String> {
+        if !self.is_enabled() {
+            return Err(io::Error::other("the audit log is off"));
+        }
+        let folder = format!("session-{}", self.session);
+        let name = format!("{seq:06}.{ext}");
+        let dir = self.dir.join(&folder);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(&name), data)?;
+        Ok(format!("{folder}/{name}"))
+    }
+
     pub fn is_enabled(&self) -> bool {
         self.file.lock().map(|f| f.is_some()).unwrap_or(false)
     }
@@ -196,16 +214,59 @@ impl AuditLog {
 
     /// Append a free-form event (stop, resume, lease changes).
     pub fn event(&self, kind: &str, detail: Value) {
+        self.event_at(SystemTime::now(), kind, detail)
+    }
+
+    /// Append a free-form event that happened at `ts`.
+    pub fn event_at(&self, ts: SystemTime, kind: &str, detail: Value) {
         let Ok(mut guard) = self.file.lock() else {
             return;
         };
         let Some(f) = guard.as_mut() else { return };
-        let mut v = serde_json::json!({"ts": rfc3339(SystemTime::now()), "type": kind, "session": self.session});
+        let mut v = serde_json::json!({"ts": rfc3339(ts), "type": kind, "session": self.session});
         if let (Some(o), Value::Object(extra)) = (v.as_object_mut(), detail) {
             o.extend(extra);
         }
         let _ = writeln!(f, "{v}");
     }
+}
+
+/// Records stops and resumes in an audit log: see [`stop_recorder`].
+pub struct StopRecorder {
+    /// For [`crate::safety::SafetyState::set_observer`].
+    pub observer: SafetyListener,
+    /// Writes the records. It ends, after writing all it was sent, once
+    /// every copy of `observer` is dropped (clear the observer, then join).
+    pub writer: JoinHandle<()>,
+}
+
+/// Record each stop (`{"type": "stop", "reason": ...}`) and resume
+/// (`{"type": "resume"}`) in `log`, in order and with the time of the
+/// change. A thread of its own writes them: a stop can come from a keyboard
+/// hook, which must not wait for a disk. `None` if the log is off or the
+/// thread could not start.
+pub fn stop_recorder(log: Arc<AuditLog>) -> Option<StopRecorder> {
+    if !log.is_enabled() {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel::<(SystemTime, Option<String>)>();
+    let writer = std::thread::Builder::new()
+        .name("diving-audit".into())
+        .spawn(move || {
+            for (ts, reason) in rx {
+                match reason {
+                    Some(r) => log.event_at(ts, "stop", serde_json::json!({"reason": r})),
+                    None => log.event_at(ts, "resume", serde_json::json!({})),
+                }
+            }
+        })
+        .ok()?;
+    Some(StopRecorder {
+        observer: Arc::new(move |reason: Option<&str>| {
+            let _ = tx.send((SystemTime::now(), reason.map(str::to_string)));
+        }),
+        writer,
+    })
 }
 
 /// Delete session logs (and their screenshot folders) older than `days`.
@@ -351,6 +412,11 @@ mod tests {
         assert_eq!(lines[1]["seq"], 1);
         assert_eq!(lines[2]["type"], "stop");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_recorder_for_a_log_that_is_off() {
+        assert!(stop_recorder(Arc::new(AuditLog::disabled("off"))).is_none());
     }
 
     #[test]

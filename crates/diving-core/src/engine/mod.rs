@@ -16,8 +16,8 @@ use crate::geometry::{self, Display, ImageMap, Point, Rect};
 use crate::image::{Format, Image};
 use crate::keys::{Combo, Vk};
 use crate::platform::{
-    Activity, ConfirmAnswer, ConfirmRequest, DesktopState, InputEvent, Platform, TreeRequest,
-    WindowId, WindowInfo,
+    Activity, ConfirmAnswer, ConfirmRequest, Confirmed, DesktopState, InputEvent, Platform,
+    TreeRequest, WindowId, WindowInfo,
 };
 use crate::policy::{AppFacts, Decision, ElementFacts, Grants, Intent, Policy};
 use crate::refs::{RefTable, is_ref};
@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 /// Usage notes for agents (MCP server instructions, agent-loop system prompt).
@@ -78,6 +79,15 @@ impl ToolOutput {
 /// Cancels the engine call it is passed to (see [`Engine::call_with`]).
 #[derive(Clone, Debug, Default)]
 pub struct CancelToken(Arc<AtomicBool>);
+
+/// Two tokens are equal when they are the same token (clones of one).
+impl PartialEq for CancelToken {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CancelToken {}
 
 impl CancelToken {
     pub fn new() -> Self {
@@ -148,7 +158,10 @@ pub(crate) struct Resolved {
 pub struct Engine {
     platform: Arc<dyn Platform>,
     safety: Arc<SafetyState>,
-    audit: AuditLog,
+    audit: Arc<AuditLog>,
+    /// Writes each stop and resume in the audit log
+    /// ([`audit::stop_recorder`]); joined when the engine is dropped.
+    stop_writer: Option<JoinHandle<()>>,
     state: Mutex<State>,
     /// Kept apart from `state` so that ending a connection never waits for
     /// a running call.
@@ -242,6 +255,29 @@ fn stopped_error(safety: &SafetyState) -> ToolError {
     }
 }
 
+/// The error for a ref this engine never gave out: not a UI change, but a
+/// ref from another Diving process (such as an earlier `diving call`) or a
+/// made-up one.
+fn never_issued(r: &str, next: &str) -> ToolError {
+    ToolError::new(
+        ErrorCode::StaleRef,
+        format!("{r} was never given out here: refs last only as long as the Diving process that printed them"),
+    )
+    .with_recovery(format!(
+        "{next} (Each `diving call` is a new process: use window titles, or x and y with space=screen, across calls.)"
+    ))
+}
+
+impl Drop for Engine {
+    /// Write the last stops and resumes before the log closes.
+    fn drop(&mut self) {
+        if let Some(writer) = self.stop_writer.take() {
+            self.safety.set_observer(None);
+            let _ = writer.join();
+        }
+    }
+}
+
 impl Engine {
     pub fn new(
         platform: Arc<dyn Platform>,
@@ -250,10 +286,16 @@ impl Engine {
         audit: AuditLog,
     ) -> Engine {
         let own = platform.own_pid();
+        let audit = Arc::new(audit);
+        let stop_writer = audit::stop_recorder(audit.clone()).map(|r| {
+            safety.set_observer(Some(r.observer));
+            r.writer
+        });
         Engine {
             platform,
             safety,
             audit,
+            stop_writer,
             state: Mutex::new(State {
                 policy: Policy::new(config, own),
                 elements: RefTable::new('e', 20_000),
@@ -277,6 +319,12 @@ impl Engine {
     /// The name of the one agent that [`Engine::call`] and
     /// [`Engine::call_with`] act for. Servers with several connections pass
     /// a [`Caller`] to [`Engine::call_as`] instead.
+    /// Before the process ends, after the last call: close Diving's own
+    /// windows ([`Platform::close`]).
+    pub fn close(&self) {
+        self.platform.close();
+    }
+
     pub fn set_client(&self, name: &str) {
         let mut st = self.lock();
         st.caller = Caller::new(name, st.caller.connection);
@@ -399,9 +447,16 @@ impl Engine {
             // Each step is logged on its own.
             o.remove("steps");
         }
+        let seq = self.audit.next_seq();
+        // Only actions that were let through change the screen.
+        let screenshot = (st.cfg().privacy.record_screenshots
+            && tool != "batch"
+            && matches!(cx.decision, Some("allow" | "confirmed")))
+        .then(|| self.record_screenshot(st, seq))
+        .flatten();
         self.audit.write(&Record {
             ts: audit::rfc3339(SystemTime::now()),
-            seq: self.audit.next_seq(),
+            seq,
             session: self.audit.session().to_string(),
             client: st.caller.name.clone(),
             connection: st.caller.connection,
@@ -413,9 +468,26 @@ impl Engine {
             summary: first_line(&out.text, 300),
             duration_ms: started.elapsed().as_millis() as u64,
             target: cx.target.map(Value::String),
-            screenshot: None,
+            screenshot,
         });
         out
+    }
+
+    /// `privacy.record_screenshots`: save the whole desktop, masked like any
+    /// screenshot, after an action. Never changes the coordinate space the
+    /// agent's x/y refer to, and never fails the call.
+    fn record_screenshot(&self, st: &mut State, seq: u64) -> Option<String> {
+        if !self.audit.is_enabled() || self.safety.is_stopped() {
+            return None;
+        }
+        let (_, desk) = self.desktop().ok()?;
+        let format = st.cfg().screenshot.format;
+        let kept = st.last_map.take();
+        let shot = self.capture_view(st, desk, Some(format), &[], &mut Vec::new());
+        st.last_map = kept;
+        self.audit
+            .save_image(seq, format.extension(), &shot.ok()?.data)
+            .ok()
     }
 
     fn run(
@@ -522,11 +594,15 @@ impl Engine {
         let r = tools::normalize_ref(a);
         if is_ref(&r, 'w') {
             let id = *st.windows.get(&r).ok_or_else(|| {
-                ToolError::new(
-                    ErrorCode::StaleRef,
-                    format!("{r} is not a window ref from this session"),
-                )
-                .with_recovery("Call windows to list the open windows.")
+                if st.windows.issued(&r) {
+                    ToolError::new(
+                        ErrorCode::StaleRef,
+                        format!("{r} is not a window ref from this session"),
+                    )
+                    .with_recovery("Call windows to list the open windows.")
+                } else {
+                    never_issued(&r, "Call windows to list the open windows.")
+                }
             })?;
             return wins.into_iter().find(|w| w.id == id).ok_or_else(|| {
                 ToolError::new(ErrorCode::StaleRef, format!("window {r} has been closed"))
@@ -621,7 +697,11 @@ impl Engine {
             .with_recovery("Use a ref printed by observe or find."));
         }
         let e = st.elements.get(&r).cloned().ok_or_else(|| {
-            ToolError::new(ErrorCode::StaleRef, format!("{r} is not a current ref"))
+            if st.elements.issued(&r) {
+                ToolError::new(ErrorCode::StaleRef, format!("{r} is not a current ref"))
+            } else {
+                never_issued(&r, "Call observe or find, and use a ref it prints.")
+            }
         })?;
         let node = self.platform.element_refresh(e.handle).map_err(|err| {
             if err.code == ErrorCode::StaleRef {
@@ -771,11 +851,15 @@ impl Engine {
             let r = tools::normalize_ref(r);
             if is_ref(&r, 't') {
                 let rect = *st.texts.get(&r).ok_or_else(|| {
-                    ToolError::new(
-                        ErrorCode::StaleRef,
-                        format!("{r} is not a current text ref"),
-                    )
-                    .with_recovery("Call read with ocr=true again for fresh text refs.")
+                    if st.texts.issued(&r) {
+                        ToolError::new(
+                            ErrorCode::StaleRef,
+                            format!("{r} is not a current text ref"),
+                        )
+                        .with_recovery("Call read with ocr=true again for fresh text refs.")
+                    } else {
+                        never_issued(&r, "Call read with ocr=true for text refs.")
+                    }
                 })?;
                 return Ok(self.point_target(st, rect.center(), &wins, format!("text {r}")));
             }
@@ -872,16 +956,25 @@ impl Engine {
                     return Ok(false);
                 }
                 let timeout = Duration::from_secs(st.cfg().policy.confirm_timeout_secs);
-                let answer = self.platform.confirm(&ConfirmRequest {
+                let Confirmed { answer, ignored } = self.platform.confirm(&ConfirmRequest {
                     client: st.caller.name.clone(),
                     action: intent.describe(),
                     reasons,
                     timeout,
                     target,
+                    cancel: st.cancel.clone(),
                 });
-                if self.safety.is_stopped() {
+                if !ignored.is_empty() {
+                    let codes: Vec<&str> = ignored.iter().map(|w| w.code()).collect();
+                    cx.reasons.push(format!(
+                        "ignored while asking (not the user's input): {}",
+                        codes.join(", ")
+                    ));
+                }
+                // A stop or a cancel while asking outweighs the answer.
+                if let Some(e) = self.halted(st) {
                     cx.decision = Some("declined");
-                    return Err(stopped_error(&self.safety));
+                    return Err(e);
                 }
                 let declined = |cx: &mut Cx, msg: String| {
                     cx.decision = Some("declined");

@@ -12,8 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use windows::Win32::Foundation::WAIT_OBJECT_0;
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent, WaitForSingleObject};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, ResetEvent, SYNCHRONIZATION_SYNCHRONIZE,
+    SetEvent, WaitForSingleObject,
+};
 use windows::core::PCWSTR;
 
 pub const STOP_EVENT: &str = r"Local\Diving.Stop.v1";
@@ -39,6 +42,34 @@ impl StopBridge {
             reason: SharedText::open(STOP_REASON)?,
             shutdown: AtomicBool::new(false),
         }))
+    }
+
+    /// The stop as it is now, or None when no Diving process is running.
+    /// The event lives only while some process has it open (it is
+    /// destroyed when its last handle closes), so a command that opened it
+    /// with [`StopBridge::open`], signaled it and exited would leave no
+    /// stop behind.
+    pub fn open_existing() -> ToolResult<Option<Arc<StopBridge>>> {
+        let name = wide(STOP_EVENT);
+        // SAFETY: opens a named event; the name is NUL-terminated.
+        let event = unsafe {
+            OpenEventW(
+                EVENT_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
+                false,
+                PCWSTR(name.as_ptr()),
+            )
+        };
+        match event {
+            Ok(event) => Ok(Some(Arc::new(StopBridge {
+                event: Handle(event),
+                reason: SharedText::open(STOP_REASON)?,
+                shutdown: AtomicBool::new(false),
+            }))),
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),
+            Err(e) => Err(ToolError::platform(format!(
+                "Could not open the stop event: {e}"
+            ))),
+        }
     }
 
     pub fn signal(&self, reason: &str) {

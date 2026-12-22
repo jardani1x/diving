@@ -31,8 +31,8 @@ impl ClientHandler for Named {
     }
 }
 
-/// The tool-call records of the one session log in `home`/logs.
-pub fn call_records(home: &std::path::Path) -> Vec<serde_json::Value> {
+/// Every record of the one session log in `home`/logs.
+pub fn log_records(home: &std::path::Path) -> Vec<serde_json::Value> {
     let log = std::fs::read_dir(home.join("logs"))
         .unwrap()
         .filter_map(|e| e.ok().map(|e| e.path()))
@@ -42,6 +42,13 @@ pub fn call_records(home: &std::path::Path) -> Vec<serde_json::Value> {
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .collect()
+}
+
+/// The tool-call records of the one session log in `home`/logs.
+pub fn call_records(home: &std::path::Path) -> Vec<serde_json::Value> {
+    log_records(home)
+        .into_iter()
         .filter(|l| l.get("tool").is_some())
         .collect()
 }

@@ -58,6 +58,46 @@ jobs:
       - name: Desktop end-to-end tests
         timeout-minutes: 15
         run: |
+          cargo test -p diving-windows --lib --locked -- --ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p diving-windows --test e2e --locked -- --ignored --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p diving --test desktop --locked -- --ignored --test-threads=1 --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p diving-app --test app --locked -- --ignored --test-threads=1 --nocapture
+
+  package:
+    name: Package (MSI, ZIP, install test)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the WiX Toolset 5 (MS-RL)
+        run: dotnet tool install --global wix --version 5.0.2
+      - name: Build the MSI and ZIP
+        shell: pwsh
+        run: |
+          pwsh packaging\build.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh packaging\build.ps1 -Out dist-same -MsiOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh packaging\build.ps1 -SetVersion next -Changed -Out dist-next -MsiOnly
+      - name: Install, upgrade, check and uninstall the MSI
+        shell: pwsh
+        run: pwsh packaging\install-test.ps1 -Same dist-same -Next dist-next
+      - name: Upload the MSI and ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: diving-windows-x64
+          path: |
+            dist/*.msi
+            dist/*.zip
+          if-no-files-found: error
+      - name: Upload the installer logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-logs
+          path: dist/*.log
+          if-no-files-found: ignore

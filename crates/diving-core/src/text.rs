@@ -37,9 +37,38 @@ pub fn one_line_cut(s: &str, max: usize) -> String {
     cut
 }
 
+/// `s` with its lines kept, for a terminal or a report: line breaks
+/// (`\r\n`, `\r`, and the Unicode line and paragraph separators) become
+/// `\n`, tabs stay, and every other control or direction-changing
+/// character becomes a space (escape sequences could recolor, move or hide
+/// what the user reads). Trailing white space is trimmed.
+pub fn printable(s: &str) -> String {
+    let unified = s.replace("\r\n", "\n");
+    let cleaned: String = unified
+        .chars()
+        .map(|c| match c {
+            '\n' | '\t' => c,
+            '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' => '\n',
+            c if c.is_control() || is_bidi_control(c) => ' ',
+            c => c,
+        })
+        .collect();
+    cleaned.trim_end().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_keeps_lines_and_drops_escapes() {
+        assert_eq!(
+            printable("one\r\ntwo\rthree\u{2028}four"),
+            "one\ntwo\nthree\nfour"
+        );
+        assert_eq!(printable("a\tb\u{1b}[2J\u{202e}c\u{0}  \n\n"), "a\tb [2J c");
+        assert_eq!(printable(""), "");
+    }
 
     #[test]
     fn one_line_removes_what_could_fake_or_reorder_text() {

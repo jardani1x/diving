@@ -5,7 +5,7 @@ use crate::image::Rgb;
 use crate::platform::{
     ConfirmAnswer, DesktopState, ElementAction, InputEvent, OcrLine, WindowAction,
 };
-use crate::safety::{Button, SafetyState};
+use crate::safety::{Button, NotTheUser, SafetyState};
 use serde_json::json;
 
 struct T {
@@ -511,6 +511,135 @@ fn risky_clicks_ask_and_respect_the_answer() {
 }
 
 #[test]
+fn a_cancel_while_asking_outweighs_the_answer() {
+    let t = setup();
+    let r = ref_of(
+        &t.ok("find", json!({"name": "send", "all_windows": true}))
+            .text,
+        "Send",
+    );
+    {
+        let mut d = t.fake.desk();
+        d.answers.push_back(ConfirmAnswer::Allow);
+        d.cancel_while_asking = true;
+    }
+    let cancel = CancelToken::new();
+    let out = t.engine.call_with("click", json!({"ref": r}), &cancel);
+    assert!(
+        out.is_error && out.text.contains("cancelled"),
+        "{}",
+        out.text
+    );
+    assert!(t.events().is_empty(), "nothing clicked");
+    let req = t.fake.desk().confirms[0].clone();
+    assert_eq!(
+        req.cancel,
+        Some(cancel),
+        "the question carries the call's cancel"
+    );
+}
+
+#[test]
+fn presses_ignored_while_asking_are_logged() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "ignored", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake.clone(), safety, Config::default(), log);
+    let found = engine.call("find", json!({"name": "send", "all_windows": true}));
+    let r = ref_of(&found.text, "Send");
+    {
+        let mut d = fake.desk();
+        d.answers.push_back(ConfirmAnswer::Deny);
+        d.ignored_presses = vec![NotTheUser::Injected, NotTheUser::Sent];
+    }
+    let out = engine.call("click", json!({"ref": r}));
+    assert!(
+        out.is_error && out.text.contains("declined"),
+        "{}",
+        out.text
+    );
+    let log = std::fs::read_to_string(&path).unwrap();
+    let click: Value = log
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|v| v["tool"] == "click")
+        .unwrap();
+    assert_eq!(click["decision"], "declined");
+    let reasons: Vec<&str> = click["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        reasons.contains(
+            &"ignored while asking (not the user's input): injected_input, sent_to_button"
+        ),
+        "{reasons:?}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn stops_and_resumes_are_logged() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    // Stopped before the engine starts: logged when it does.
+    safety.stop("the emergency stop was pressed");
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "stops", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake, safety.clone(), Config::default(), log);
+    safety.stop("Esc was pressed twice"); // already stopped: no record
+    safety.resume();
+    safety.resume(); // not stopped: no record
+    safety.stop("the `diving stop` command");
+    drop(engine); // writes what is queued, then lets go of the log
+    let read = || -> Vec<Value> {
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|v| v["type"] == "stop" || v["type"] == "resume")
+            .collect()
+    };
+    let events = read();
+    let seen: Vec<(&str, &str)> = events
+        .iter()
+        .map(|v| {
+            (
+                v["type"].as_str().unwrap(),
+                v["reason"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("stop", "the emergency stop was pressed"),
+            ("resume", ""),
+            ("stop", "the `diving stop` command"),
+        ]
+    );
+    for v in &events {
+        assert_eq!(v["session"], "stops");
+        assert!(v["ts"].as_str().is_some_and(|t| t.ends_with('Z')), "{v}");
+    }
+    // Once the engine is gone, nothing more is written.
+    safety.resume();
+    assert_eq!(read().len(), 3);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn allow_for_session_belongs_to_one_connection_and_ends_with_it() {
     let dir = std::env::temp_dir().join(format!(
         "diving-engine-test-{}",
@@ -929,7 +1058,7 @@ fn user_takeover_pauses_injected_input() {
     let t = setup();
     t.fake.desk().on_input = Some(Arc::new(|ev, safety| {
         if matches!(ev, InputEvent::MouseMove(_)) {
-            safety.note_user_input(true);
+            safety.note_user_input();
         }
     }));
     let r = ref_of(&t.ok("observe", json!({})).text, "File");
@@ -953,7 +1082,7 @@ fn the_indicator_clears_when_an_action_fails_after_showing_it() {
         let t = setup();
         t.fake.desk().on_input = Some(Arc::new(|ev, safety| {
             if matches!(ev, InputEvent::MouseMove(_)) {
-                safety.note_user_input(true);
+                safety.note_user_input();
             }
         }));
         t
@@ -1058,6 +1187,39 @@ fn stale_refs_are_reported() {
     );
     let msg = t.err("click", json!({"ref": "e999"}));
     assert!(msg.contains("stale_ref"), "{msg}");
+}
+
+#[test]
+fn refs_this_process_never_gave_out_are_explained() {
+    let t = setup();
+    t.ok("observe", json!({})); // issues e1.., w1..
+    for (tool, args, next) in [
+        ("click", json!({"ref": "e999"}), "Call observe or find"),
+        (
+            "window",
+            json!({"window": "w99", "action": "focus"}),
+            "Call windows",
+        ),
+        ("click", json!({"ref": "t9"}), "Call read with ocr=true"),
+    ] {
+        let msg = t.err(tool, args);
+        assert!(
+            msg.contains("stale_ref") && msg.contains("never given out here"),
+            "{msg}"
+        );
+        assert!(msg.contains(next) && msg.contains("diving call"), "{msg}");
+    }
+    // A ref that was given out and then went away still reads as stale.
+    let r = ref_of(&t.ok("observe", json!({})).text, "File");
+    let h = t.fake.desk().handle_of("File").unwrap();
+    {
+        let mut d = t.fake.desk();
+        let bar = d.handle_of("Menu").unwrap();
+        d.node_mut(bar).unwrap().children.retain(|c| c.handle != h);
+    }
+    t.ok("observe", json!({}));
+    let msg = t.err("click", json!({"ref": r}));
+    assert!(!msg.contains("never given out"), "{msg}");
 }
 
 #[test]
@@ -1253,4 +1415,109 @@ fn covered_targets_are_raised_only_after_permission() {
     assert_eq!(d.window_actions.len(), 1, "raised once, after the answer");
     assert_eq!(d.window_actions[0].1, WindowAction::Focus);
     assert_eq!(d.events[0], InputEvent::MouseMove(Point::new(750, 352)));
+}
+
+#[test]
+fn record_screenshots_saves_masked_images_after_actions_only() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let mut cfg = Config::default();
+    cfg.privacy.record_screenshots = true;
+    let log = AuditLog::open(&dir, "shots", json!({})).unwrap();
+    let path = log.path().to_path_buf();
+    let engine = Engine::new(fake.clone(), safety.clone(), cfg, log);
+    // The agent's coordinate space comes from its own screenshot only.
+    let shot = engine.call("screenshot", json!({"window": "Notepad"}));
+    assert!(!shot.is_error, "{}", shot.text);
+    let before = engine.lock().last_map;
+    let out = engine.call("key", json!({"keys": "ctrl+s"}));
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(engine.lock().last_map, before);
+    // Refused: no screenshot.
+    let out = engine.call("key", json!({"keys": "win+r"}));
+    assert!(out.is_error);
+    safety.stop("test");
+    let _ = engine.call("key", json!({"keys": "ctrl+s"}));
+    let records: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let shots: Vec<(&str, Option<&str>)> = records
+        .iter()
+        .filter_map(|r| Some((r["tool"].as_str()?, r["screenshot"].as_str())))
+        .collect();
+    assert_eq!(
+        shots,
+        vec![
+            ("screenshot", None),
+            ("key", Some("session-shots/000002.png")),
+            ("key", None),
+            ("key", None),
+        ]
+    );
+    let png = std::fs::read(dir.join("session-shots/000002.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "not a PNG");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_screenshots_is_off_by_default() {
+    let dir = std::env::temp_dir().join(format!(
+        "diving-engine-test-{}",
+        crate::audit::random_hex(4)
+    ));
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::demo(safety.clone()));
+    let log = AuditLog::open(&dir, "noshots", json!({})).unwrap();
+    let engine = Engine::new(fake, safety, Config::default(), log);
+    assert!(!engine.call("key", json!({"keys": "ctrl+s"})).is_error);
+    assert!(!dir.join("session-noshots").exists());
+    let log = std::fs::read_to_string(dir.join("session-noshots.jsonl")).unwrap();
+    assert!(!log.contains("\"screenshot\""), "{log}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Invariant 4: without the hooks the stop keys cannot work, so no mouse or
+/// keyboard input is sent; element actions, which the user's input does
+/// not race, still work.
+#[test]
+fn no_input_is_sent_while_the_stop_keys_are_not_armed() {
+    let safety = Arc::new(SafetyState::new());
+    let fake = Arc::new(FakePlatform::new(safety.clone(), FakeDesktop::demo()).with_broken_hooks());
+    let engine = Engine::new(
+        fake.clone(),
+        safety.clone(),
+        Config::default(),
+        AuditLog::disabled("test"),
+    );
+    let t = T {
+        engine,
+        fake,
+        safety,
+    };
+    for (tool, args) in [
+        ("click", json!({"x": 400, "y": 300, "space": "screen"})),
+        ("type", json!({"text": "hi"})),
+        ("key", json!({"keys": "ctrl+s"})),
+    ] {
+        let msg = t.err(tool, args);
+        assert!(msg.contains("not armed"), "{tool}: {msg}");
+    }
+    assert!(
+        t.fake.desk().events.is_empty(),
+        "{:?}",
+        t.fake.desk().events
+    );
+    let r = ref_of(
+        &t.ok("find", json!({"role": "checkbox", "all_windows": true}))
+            .text,
+        "Request a read receipt",
+    );
+    t.ok("element", json!({"ref": r, "action": "toggle"}));
 }

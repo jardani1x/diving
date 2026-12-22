@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Diving's installer (WiX Toolset 5, MS-RL). Per-user: no administrator
+  rights, installed in %LOCALAPPDATA%\Programs\Diving. Built by
+  packaging/build.ps1:
+    wix build packaging/diving.wxs -arch x64 -d Version=<x.y.z> -d BinDir=<folder of the exes> -o <msi>
+  Uninstalling removes the program files, the Start menu shortcut, the
+  sign-in entry and the PATH entry; settings (%APPDATA%\Diving) and logs
+  (%LOCALAPPDATA%\Diving) stay.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Diving"
+      Manufacturer="Diving contributors"
+      Version="$(var.Version)"
+      UpgradeCode="FC7DF11F-8469-4137-9366-B44EA61EE3DA"
+      Scope="perUser"
+      Compressed="yes"
+      InstallerVersion="500">
+    <SummaryInformation Description="Diving: let AI agents see and operate the Windows desktop, safely" />
+    <!-- Same version too: a rebuilt MSI of the same version would otherwise
+         install beside the first, leaving two "Diving" in Installed apps. -->
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        DowngradeErrorMessage="A newer version of Diving is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/jardani1x/diving" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Diving" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Files in a user profile take an HKCU value as their key path (ICE38). -->
+    <Component Id="Programs" Directory="INSTALLFOLDER" Guid="71DF7A01-BF2B-48D4-9B87-BC4604B8EF2B">
+      <File Id="diving.exe" Source="$(var.BinDir)\diving.exe" KeyPath="no" />
+      <File Id="diving_app.exe" Source="$(var.BinDir)\diving-app.exe" KeyPath="no" />
+      <File Id="README.md" Source="README.md" KeyPath="no" />
+      <File Id="LICENSE" Source="LICENSE" KeyPath="no" />
+      <File Id="THIRD_PARTY_NOTICES.md" Source="THIRD_PARTY_NOTICES.md" KeyPath="no" />
+      <!-- Agent apps start `diving mcp`; a terminal finds `diving`. -->
+      <Environment Id="PATH" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="no" Permanent="no" />
+      <!-- The tray icon from sign-in. -->
+      <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Diving" Type="string" Value="&quot;[INSTALLFOLDER]diving-app.exe&quot; --at-login" />
+      <RegistryValue Root="HKCU" Key="Software\Diving" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+    </Component>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="F3BDBB24-F8CF-4242-A509-ADE937BEBC10">
+        <Shortcut Id="DivingShortcut" Name="Diving" Description="Diving's tray icon: stop agents, open logs and settings, run the doctor" Target="[INSTALLFOLDER]diving-app.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Diving" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Diving">
+      <ComponentRef Id="Programs" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Package>
+</Wix>

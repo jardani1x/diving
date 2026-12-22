@@ -55,7 +55,7 @@ impl HookShared {
             return;
         }
         if down {
-            self.safety.note_user_input(origin == Origin::Physical);
+            self.safety.note_user_input();
         }
         let verdict = self.keys.lock().unwrap_or_else(|e| e.into_inner()).key(
             Vk(vk as u16),
@@ -84,7 +84,7 @@ impl HookShared {
                 | WM_MOUSEWHEEL
                 | WM_MOUSEHWHEEL
         ) {
-            self.safety.note_user_input(origin == Origin::Physical);
+            self.safety.note_user_input();
         }
     }
 }
@@ -139,6 +139,11 @@ pub struct Hooks {
 
 /// Posted to the hook thread to check that it still pumps messages.
 const WM_PING: u32 = WM_USER + 1;
+/// Tests only: the hook thread removes its hooks and goes on pumping
+/// messages, which is what Windows leaves behind when it removes a hook
+/// that answered too slowly. Release builds ignore the message.
+#[cfg(test)]
+const WM_TEST_UNHOOK: u32 = WM_USER + 2;
 
 impl Hooks {
     pub fn start(shared: Arc<HookShared>) -> Result<Hooks, String> {
@@ -166,6 +171,16 @@ impl Hooks {
         // SAFETY: posting a no-op message to a thread id we own.
         alive
             && unsafe { PostThreadMessageW(self.thread_id, WM_PING, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
+
+    /// Tests only: see `WM_TEST_UNHOOK`. Returns once the hooks are gone.
+    #[cfg(test)]
+    pub fn unhook_like_windows(&self) {
+        // SAFETY: posting a message to a thread id we own.
+        unsafe { PostThreadMessageW(self.thread_id, WM_TEST_UNHOOK, WPARAM(0), LPARAM(0)) }
+            .expect("post to the hook thread");
+        // The thread handles it at once; the next message proves it did.
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -218,6 +233,13 @@ fn hook_thread(shared: Arc<HookShared>, ready: mpsc::Sender<Result<u32, String>>
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         let _ = ready.send(Ok(GetCurrentThreadId()));
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            #[cfg(test)]
+            if msg.message == WM_TEST_UNHOOK {
+                // Unhooking twice (here and below) only fails the second call.
+                let _ = UnhookWindowsHookEx(kb);
+                let _ = UnhookWindowsHookEx(ms);
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

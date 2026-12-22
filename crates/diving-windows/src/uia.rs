@@ -18,7 +18,8 @@ use diving_core::geometry::{Point, Rect};
 use diving_core::platform::{ElementAction, TreeRequest, WindowId};
 use diving_core::tree::{ElementHandle, ElementNode, ElementState, Patterns, Role, Toggle};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_NOINTERFACE, VARIANT_FALSE, VARIANT_TRUE};
 use windows::Win32::System::Com::{
@@ -323,9 +324,30 @@ struct Slot {
 
 pub struct Uia {
     slot: Mutex<Slot>,
+    /// Worker threads alive, the current one and those left stuck in
+    /// apps that do not answer.
+    live: Arc<AtomicUsize>,
 }
 
-fn worker(rx: mpsc::Receiver<Job>, generation: u64, ready: mpsc::Sender<Result<(), String>>) {
+/// Most worker threads at a time. An app that never answers could
+/// otherwise strand one more thread with each call.
+const MAX_WORKERS: usize = 4;
+
+/// Counts a worker thread for as long as it runs.
+struct Alive(Arc<AtomicUsize>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn worker(
+    rx: mpsc::Receiver<Job>,
+    generation: u64,
+    ready: mpsc::Sender<Result<(), String>>,
+    _alive: Alive,
+) {
     // SAFETY: this thread joins the MTA for its whole life and leaves it
     // after every COM object it made is dropped.
     unsafe {
@@ -360,6 +382,7 @@ impl Uia {
                 tx: None,
                 generation: 0,
             }),
+            live: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -368,14 +391,26 @@ impl Uia {
         if let Some(tx) = &slot.tx {
             return Ok((tx.clone(), slot.generation));
         }
+        if self.live.load(Ordering::SeqCst) >= MAX_WORKERS {
+            return Err(ToolError::new(
+                ErrorCode::Timeout,
+                "UI Automation is still waiting for apps that did not answer.",
+            )
+            .with_recovery(
+                "Wait for the busy app to recover (or close it), then observe again; screenshots and OCR (read with ocr=true) still work.",
+            ));
+        }
         slot.generation += 1;
         let generation = slot.generation;
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel();
+        self.live.fetch_add(1, Ordering::SeqCst);
+        let alive = Alive(self.live.clone());
         std::thread::Builder::new()
             .name(format!("diving-uia-{generation}"))
             .stack_size(8 << 20)
-            .spawn(move || worker(rx, generation, ready_tx))
+            .spawn(move || worker(rx, generation, ready_tx, alive))
+            // A thread that did not start drops `alive` with the closure.
             .map_err(|e| ToolError::platform(format!("Could not start UI Automation: {e}")))?;
         match ready_rx.recv_timeout(Duration::from_secs(10)) {
             Ok(Ok(())) => {
@@ -995,5 +1030,34 @@ fn action_error(action: &ElementAction, e: &windows::core::Error) -> ToolError {
             .with_recovery("It may be busy. Wait and observe again.")
     } else {
         win_error(&format!("The {name} action"), e)
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    #[test]
+    fn workers_stuck_in_hung_apps_are_capped() {
+        let uia = Uia::new();
+        // As if MAX_WORKERS workers were left stuck.
+        uia.live.store(MAX_WORKERS, Ordering::SeqCst);
+        let e = uia.sender().unwrap_err();
+        assert_eq!(e.code, ErrorCode::Timeout, "{e:?}");
+        uia.live.store(0, Ordering::SeqCst);
+        let (tx, generation) = uia.sender().expect("a worker");
+        assert_eq!(uia.live.load(Ordering::SeqCst), 1);
+        // An abandoned worker ends once its channel closes (the caller's
+        // sender goes when its call returns), and frees its slot.
+        drop(tx);
+        uia.abandon(generation);
+        let t = Instant::now();
+        while uia.live.load(Ordering::SeqCst) != 0 {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "the worker did not end"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

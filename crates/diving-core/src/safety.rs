@@ -31,6 +31,139 @@ pub fn classify(injected: bool, extra_info: usize) -> Origin {
     }
 }
 
+/// Where the input message being handled came from, as the dialog's own
+/// message loop saw it: from which queue it took the message, and, for the
+/// input queue, what Windows says (`GetCurrentInputMessageSource`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageSource {
+    /// A mouse, keyboard, pen or touch screen; or an assistive program that
+    /// Windows trusts like one (UIAccess: signed, installed by an
+    /// administrator), such as the on-screen keyboard.
+    Hardware,
+    /// `SendInput` from an ordinary program: an agent's script, or Diving.
+    Injected,
+    /// A keyboard or mouse message that a program posted (`PostMessage`):
+    /// it never came through the input queue.
+    Posted,
+    /// Made by Windows itself (a mouse move after a window moved).
+    System,
+    /// No input message: a message a program sent, or a source Windows did
+    /// not report.
+    Unknown,
+}
+
+/// What one of Diving's dialogs knows about the press that just fired a
+/// button that grants something (Allow, Resume).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Press {
+    /// Where the input message being handled came from.
+    pub source: MessageSource,
+    /// That message was a click or key press on the very button that fired.
+    pub on_the_button: bool,
+    /// The button fired from a message another thread or process sent
+    /// (`BM_CLICK`, UI Automation's Invoke, a sent `WM_COMMAND`).
+    pub sent_by_another_thread: bool,
+    /// For a key press: the user's own input put the keyboard focus on the
+    /// button (a program can move the focus, then wait for the user to
+    /// press Enter or Space). Always true for a click.
+    pub focus_by_user: bool,
+    /// The question had been in front, unmoved, for a moment
+    /// (`ARM_DELAY`), so the press was meant for it.
+    pub armed: bool,
+}
+
+/// Why a press was not taken as the user's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotTheUser {
+    /// Another thread or program sent the button a message.
+    Sent,
+    /// A program simulated the click or key press.
+    Injected,
+    /// A program posted a keyboard or mouse message.
+    Posted,
+    /// No mouse or keyboard input was involved.
+    NoInput,
+    /// The input was not a click or key press on that button.
+    Elsewhere,
+    /// A key press on a button that a program had moved the focus to.
+    FocusMoved,
+    /// The question had just appeared, moved or come to the front.
+    Early,
+}
+
+impl NotTheUser {
+    pub const ALL: [NotTheUser; 7] = [
+        NotTheUser::Sent,
+        NotTheUser::Injected,
+        NotTheUser::Posted,
+        NotTheUser::NoInput,
+        NotTheUser::Elsewhere,
+        NotTheUser::FocusMoved,
+        NotTheUser::Early,
+    ];
+
+    /// For the dialog: what was ignored, in the user's words.
+    pub fn explain(self) -> &'static str {
+        match self {
+            NotTheUser::Sent => "Ignored a click that another program sent to the button.",
+            NotTheUser::Injected => {
+                "Ignored a click or key press that a program made, not your mouse or keyboard."
+            }
+            NotTheUser::Posted => "Ignored a click or key press that a program posted.",
+            NotTheUser::NoInput => "Ignored a click that did not come from a mouse or keyboard.",
+            NotTheUser::Elsewhere => "Ignored a press that was not on the button.",
+            NotTheUser::FocusMoved => {
+                "Ignored a key press on a button that a program, not you, had selected."
+            }
+            NotTheUser::Early => {
+                "Ignored a press made as this question appeared, moved or came to the front."
+            }
+        }
+    }
+
+    /// For the log.
+    pub fn code(self) -> &'static str {
+        match self {
+            NotTheUser::Sent => "sent_to_button",
+            NotTheUser::Injected => "injected_input",
+            NotTheUser::Posted => "posted_input",
+            NotTheUser::NoInput => "no_input",
+            NotTheUser::Elsewhere => "not_on_button",
+            NotTheUser::FocusMoved => "focus_moved_by_program",
+            NotTheUser::Early => "too_early",
+        }
+    }
+}
+
+/// Whether a press of a button that grants something is the user's own
+/// (invariant 12 and the confirmation's anti-spoofing): a hardware click or
+/// key press, taken by the dialog's own message loop from the input queue,
+/// on that button, on a question that had been in front for a moment.
+/// Diving's own input and other programs' input are both `Injected`, so an
+/// agent can never answer for the user, whichever way it reaches the
+/// button. Denying needs no such check.
+pub fn users_press(p: Press) -> Result<(), NotTheUser> {
+    if p.sent_by_another_thread {
+        return Err(NotTheUser::Sent);
+    }
+    match p.source {
+        MessageSource::Hardware => {}
+        MessageSource::Injected => return Err(NotTheUser::Injected),
+        MessageSource::Posted => return Err(NotTheUser::Posted),
+        MessageSource::System | MessageSource::Unknown => return Err(NotTheUser::NoInput),
+    }
+    if !p.on_the_button {
+        return Err(NotTheUser::Elsewhere);
+    }
+    if !p.focus_by_user {
+        return Err(NotTheUser::FocusMoved);
+    }
+    if !p.armed {
+        return Err(NotTheUser::Early);
+    }
+    Ok(())
+}
+
 /// Told about every stop (`Some(reason)`) and resume (`None`), e.g. to
 /// share the state with other Diving processes. Called without locks held;
 /// must be quick (it may run inside an input hook).
@@ -43,13 +176,12 @@ pub struct SafetyState {
     epoch: Instant,
     /// Milliseconds since `epoch` of the last user press or scroll (0 = never).
     last_user_input: AtomicU64,
-    /// Milliseconds since `epoch` of the last physical click or key press.
-    last_physical_press: AtomicU64,
     /// Incremented on every user press or scroll; injected-input loops
     /// compare it before and after each event.
     user_input_count: AtomicU64,
     hooks_alive: AtomicBool,
     listener: Mutex<Option<SafetyListener>>,
+    observer: Mutex<Option<SafetyListener>>,
 }
 
 impl Default for SafetyState {
@@ -65,10 +197,10 @@ impl SafetyState {
             reason: Mutex::new(String::new()),
             epoch: Instant::now(),
             last_user_input: AtomicU64::new(0),
-            last_physical_press: AtomicU64::new(0),
             user_input_count: AtomicU64::new(0),
             hooks_alive: AtomicBool::new(false),
             listener: Mutex::new(None),
+            observer: Mutex::new(None),
         }
     }
 
@@ -81,8 +213,12 @@ impl SafetyState {
         let effective = {
             let mut r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
             // Under the lock, so two racing stops cannot both count as first.
-            if !self.stopped.swap(true, Ordering::SeqCst) || r.is_empty() {
+            let was = self.stopped.swap(true, Ordering::SeqCst);
+            if !was || r.is_empty() {
                 *r = reason.to_string();
+            }
+            if !was {
+                self.observe(Some(r.as_str()));
             }
             r.clone()
         };
@@ -93,7 +229,9 @@ impl SafetyState {
         {
             let mut r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
             r.clear();
-            self.stopped.store(false, Ordering::SeqCst);
+            if self.stopped.swap(false, Ordering::SeqCst) {
+                self.observe(None);
+            }
         }
         self.notify(None);
     }
@@ -101,6 +239,33 @@ impl SafetyState {
     /// Set (or clear) the listener told about every stop and resume.
     pub fn set_listener(&self, listener: Option<SafetyListener>) {
         *self.listener.lock().unwrap_or_else(|e| e.into_inner()) = listener;
+    }
+
+    /// Set (or clear) the observer told once per change, in order: the
+    /// reason when agents become stopped, `None` when they are resumed. If
+    /// they are stopped already, it is told the reason at once. It runs
+    /// under the stop's own lock, so it must be quick and must not call
+    /// back here (the audit log hands it to a writer thread:
+    /// [`crate::audit::stop_recorder`]).
+    pub fn set_observer(&self, observer: Option<SafetyListener>) {
+        // The reason lock first, as in `stop` and `resume`: no change can
+        // slip between setting the observer and telling it the state.
+        let r = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = observer;
+        if self.stopped.load(Ordering::SeqCst) {
+            self.observe(Some(r.as_str()));
+        }
+    }
+
+    fn observe(&self, reason: Option<&str>) {
+        let o = self
+            .observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(o) = o {
+            o(reason);
+        }
     }
 
     fn notify(&self, reason: Option<&str>) {
@@ -125,14 +290,11 @@ impl SafetyState {
             .clone()
     }
 
-    /// The user pressed a key or button, or scrolled.
-    pub fn note_user_input(&self, physical: bool) {
-        let now = self.now_ms();
-        self.last_user_input.store(now, Ordering::SeqCst);
+    /// The user (or a program other than Diving) pressed a key or button,
+    /// or scrolled.
+    pub fn note_user_input(&self) {
+        self.last_user_input.store(self.now_ms(), Ordering::SeqCst);
         self.user_input_count.fetch_add(1, Ordering::SeqCst);
-        if physical {
-            self.last_physical_press.store(now, Ordering::SeqCst);
-        }
     }
 
     pub fn user_input_count(&self) -> u64 {
@@ -143,13 +305,6 @@ impl SafetyState {
     pub fn user_idle(&self) -> Option<Duration> {
         let last = self.last_user_input.load(Ordering::SeqCst);
         (last != 0).then(|| Duration::from_millis(self.now_ms().saturating_sub(last)))
-    }
-
-    /// Whether a physical press happened within `window` (a confirmation
-    /// answer must come from a real mouse or keyboard).
-    pub fn physical_press_within(&self, window: Duration) -> bool {
-        let last = self.last_physical_press.load(Ordering::SeqCst);
-        last != 0 && self.now_ms().saturating_sub(last) <= window.as_millis() as u64
     }
 
     pub fn set_hooks_alive(&self, alive: bool) {
@@ -442,6 +597,45 @@ mod tests {
     }
 
     #[test]
+    fn the_observer_hears_each_change_once() {
+        let s = SafetyState::new();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        s.set_observer(Some(Arc::new(move |reason: Option<&str>| {
+            log.lock().unwrap().push(reason.map(str::to_string))
+        })));
+        s.resume(); // not stopped: no change
+        s.stop("Esc was pressed twice");
+        s.stop("the stop hotkey was pressed"); // already stopped
+        s.resume();
+        s.resume();
+        s.stop("the `diving stop` command");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Some("Esc was pressed twice".to_string()),
+                None,
+                Some("the `diving stop` command".to_string()),
+            ]
+        );
+
+        // A new observer hears the stop in force; a cleared one, nothing.
+        let later = Arc::new(Mutex::new(Vec::new()));
+        let log = later.clone();
+        s.set_observer(Some(Arc::new(move |reason: Option<&str>| {
+            log.lock().unwrap().push(reason.map(str::to_string))
+        })));
+        assert_eq!(
+            *later.lock().unwrap(),
+            vec![Some("the `diving stop` command".to_string())]
+        );
+        s.set_observer(None);
+        s.resume();
+        assert_eq!(later.lock().unwrap().len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[test]
     fn origins() {
         assert_eq!(classify(false, 0), Origin::Physical);
         assert_eq!(
@@ -493,17 +687,100 @@ mod tests {
     fn user_activity() {
         let s = SafetyState::new();
         assert_eq!(s.user_idle(), None);
-        assert!(!s.physical_press_within(Duration::from_secs(5)));
         let before = s.user_input_count();
-        s.note_user_input(false);
+        s.note_user_input();
         assert_eq!(s.user_input_count(), before + 1);
         assert!(s.user_idle().unwrap() < Duration::from_secs(1));
-        assert!(
-            !s.physical_press_within(Duration::from_secs(5)),
-            "injected input is not physical"
+    }
+
+    fn press(source: MessageSource, on_the_button: bool, sent: bool) -> Press {
+        Press {
+            source,
+            on_the_button,
+            sent_by_another_thread: sent,
+            focus_by_user: true,
+            armed: true,
+        }
+    }
+
+    #[test]
+    fn only_a_hardware_press_on_the_button_answers_for_the_user() {
+        use MessageSource::*;
+        assert_eq!(users_press(press(Hardware, true, false)), Ok(()));
+        // Diving's own input and any other program's SendInput.
+        assert_eq!(
+            users_press(press(Injected, true, false)),
+            Err(NotTheUser::Injected)
         );
-        s.note_user_input(true);
-        assert!(s.physical_press_within(Duration::from_secs(5)));
+        // Fake clicks and key presses posted to the button.
+        assert_eq!(
+            users_press(press(Posted, true, false)),
+            Err(NotTheUser::Posted)
+        );
+        // Posted WM_COMMANDs; system-made messages.
+        assert_eq!(
+            users_press(press(Unknown, true, false)),
+            Err(NotTheUser::NoInput)
+        );
+        assert_eq!(
+            users_press(press(System, true, false)),
+            Err(NotTheUser::NoInput)
+        );
+        // BM_CLICK or UI Automation's Invoke from another program, even
+        // while a real click elsewhere in the dialog is being handled.
+        assert_eq!(
+            users_press(press(Hardware, true, true)),
+            Err(NotTheUser::Sent)
+        );
+        assert_eq!(
+            users_press(press(Injected, false, true)),
+            Err(NotTheUser::Sent)
+        );
+        // A real click somewhere else (the title bar starting a move loop,
+        // another button) does not answer for this button.
+        assert_eq!(
+            users_press(press(Hardware, false, false)),
+            Err(NotTheUser::Elsewhere)
+        );
+    }
+
+    #[test]
+    fn a_real_key_press_counts_only_where_the_user_put_the_focus() {
+        let moved = Press {
+            focus_by_user: false,
+            ..press(MessageSource::Hardware, true, false)
+        };
+        assert_eq!(users_press(moved), Err(NotTheUser::FocusMoved));
+    }
+
+    #[test]
+    fn a_press_before_the_question_settled_does_not_count() {
+        let early = Press {
+            armed: false,
+            ..press(MessageSource::Hardware, true, false)
+        };
+        assert_eq!(users_press(early), Err(NotTheUser::Early));
+        // Who pressed is decided first: a program's press is reported as
+        // that, whenever it came.
+        let injected_early = Press {
+            armed: false,
+            ..press(MessageSource::Injected, true, false)
+        };
+        assert_eq!(users_press(injected_early), Err(NotTheUser::Injected));
+    }
+
+    #[test]
+    fn every_refusal_is_explained_without_naming_a_way_around_it() {
+        let mut codes = Vec::new();
+        for why in NotTheUser::ALL {
+            let text = why.explain();
+            assert!(text.starts_with("Ignored"), "{text}");
+            assert!(text.len() < 90, "fits the dialog's status line: {text}");
+            codes.push(why.code());
+        }
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes.len(), NotTheUser::ALL.len(), "codes are distinct");
     }
 
     #[test]

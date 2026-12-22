@@ -1,0 +1,23 @@
+# cargo-about: the licences of the crates compiled into diving.exe and
+# diving-app.exe (THIRD_PARTY_NOTICES.md). Regenerate with
+#   cargo about generate --locked -c packaging/about.toml packaging/about.hbs -o THIRD_PARTY_NOTICES.md
+# (the test `notices_list_every_shipped_crate` fails when it is out of date).
+targets = ["x86_64-pc-windows-msvc"]
+ignore-dev-dependencies = true
+ignore-build-dependencies = true
+# Diving's own crates (publish = false) are under Diving's LICENSE.
+private = { ignore = true }
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense",
+    "0BSD",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "IJG",
+]

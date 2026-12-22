@@ -64,6 +64,15 @@ impl<T> RefTable<T> {
         self.entries.get_mut(r).map(|(_, v)| v)
     }
 
+    /// Whether this table ever gave out `r`. A ref it never issued did not
+    /// go stale: it came from another Diving process, or was made up.
+    pub fn issued(&self, r: &str) -> bool {
+        r.strip_prefix(self.prefix)
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|n| n >= 1 && n < self.next)
+    }
+
     /// Forget every entry; numbering continues, so old refs read as stale.
     pub fn clear(&mut self) {
         self.by_key.clear();
@@ -116,6 +125,18 @@ mod tests {
         t.clear();
         assert!(t.is_empty());
         assert_eq!(t.assign("b", ()), "t5");
+    }
+
+    #[test]
+    fn issued_tells_expired_refs_from_unknown_ones() {
+        let mut t = RefTable::new('e', 1);
+        t.assign("a", ());
+        t.assign("b", ()); // evicts e1
+        assert!(t.issued("e1") && t.get("e1").is_none(), "expired");
+        assert!(t.issued("e2"));
+        for never in ["e3", "e0", "e", "w1", "e+1", "e1x", "e99999999999999999999"] {
+            assert!(!t.issued(never), "{never}");
+        }
     }
 
     #[test]
